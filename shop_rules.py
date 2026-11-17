@@ -522,7 +522,7 @@ def saving_total(s: dict) -> float:
 
 def offer_ineligibility(offer: dict, ctx: dict) -> Optional[str]:
     """The first reason this offer can't apply, or None. ctx: now,
-    fulfilment, subtotal, delivery_fee, verified, used_total,
+    fulfilment, subtotal, delivery_fee, has_phone, used_total,
     used_by_customer, has_prior_order."""
     now = ctx.get("now")
     if not offer.get("is_active", True) or offer.get("archived_at"):
@@ -535,7 +535,10 @@ def offer_ineligibility(offer: dict, ctx: dict) -> Optional[str]:
     scope = offer.get("fulfilment") or "any"
     if scope != "any" and scope != ctx.get("fulfilment"):
         return "fulfilment"
-    if (offer.get("first_order_only") or offer.get("per_customer_limit") is not None) and not ctx.get("verified"):
+    # These limits are counted per phone number, so any order carrying one
+    # qualifies — a number typed on the website counts, not just a verified
+    # WhatsApp one. Without a number there is nothing to count against.
+    if (offer.get("first_order_only") or offer.get("per_customer_limit") is not None) and not ctx.get("has_phone"):
         return "login_required"
     if _f(ctx.get("subtotal")) < _f(offer.get("min_order_value")):
         return "min_order"

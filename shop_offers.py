@@ -164,16 +164,22 @@ def evaluate_offers(project_id, store, fulfilment, subtotal, delivery_fee, ident
         rows = [r for r in rows if r.get("application") == "automatic"]
 
     verified = bool(identity.get("verified"))
-    phone = identity.get("phone") if verified else None
+    # Per-customer and first-order limits count against whatever number the
+    # order will carry — verified through WhatsApp, or typed on the website.
+    # A typed number is weaker (someone can type a fresh one to re-claim a
+    # first-order discount), which is the accepted trade-off for letting
+    # these offers work outside WhatsApp. shop_claim_offer re-checks all of
+    # this authoritatively at placement.
+    phone = identity.get("phone")
     counts = offer_counts(project_id, [r["id"] for r in rows], phone, exclude_order_id)
     prior = False
-    if verified and phone and any(r.get("first_order_only") for r in rows):
+    if phone and any(r.get("first_order_only") for r in rows):
         prior = _has_prior_order(project_id, phone, exclude_order_id)
 
     base_ctx = {
         "now": now, "timezone": store.get("timezone"), "fulfilment": fulfilment,
         "subtotal": float(subtotal), "delivery_fee": float(delivery_fee or 0),
-        "verified": verified, "has_prior_order": prior,
+        "verified": verified, "has_phone": bool(phone), "has_prior_order": prior,
     }
 
     evaluated = []      # (row, reason, saving dict, ctx)

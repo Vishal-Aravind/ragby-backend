@@ -38,7 +38,7 @@ def offer(**kw):
 
 
 def ctx(**kw):
-    base = dict(now=NOW, fulfilment="delivery", subtotal=500, delivery_fee=40, verified=True,
+    base = dict(now=NOW, fulfilment="delivery", subtotal=500, delivery_fee=40, verified=True, has_phone=True,
                 used_total=0, used_by_customer=0, has_prior_order=False)
     base.update(kw)
     return base
@@ -86,8 +86,8 @@ class EligibilityTests(unittest.TestCase):
         self.assertEqual(r.offer_ineligibility(offer(starts_at="2026-11-01T00:00:00Z"), ctx()), "not_started")
         self.assertEqual(r.offer_ineligibility(offer(ends_at="2026-10-17T12:00:00Z"), ctx()), "expired")
         self.assertEqual(r.offer_ineligibility(offer(fulfilment="pickup"), ctx()), "fulfilment")
-        self.assertEqual(r.offer_ineligibility(offer(first_order_only=True), ctx(verified=False)), "login_required")
-        self.assertEqual(r.offer_ineligibility(offer(per_customer_limit=1), ctx(verified=False)), "login_required")
+        self.assertEqual(r.offer_ineligibility(offer(first_order_only=True), ctx(has_phone=False)), "login_required")
+        self.assertEqual(r.offer_ineligibility(offer(per_customer_limit=1), ctx(has_phone=False)), "login_required")
         self.assertEqual(r.offer_ineligibility(offer(min_order_value=600), ctx()), "min_order")
         self.assertEqual(r.offer_ineligibility(offer(usage_limit=5), ctx(used_total=5)), "limit_reached")
         self.assertEqual(r.offer_ineligibility(offer(per_customer_limit=1), ctx(used_by_customer=1)), "already_used")
@@ -95,6 +95,19 @@ class EligibilityTests(unittest.TestCase):
         fd = offer(kind="free_delivery", value=0, fulfilment="delivery")
         self.assertEqual(r.offer_ineligibility(fd, ctx(delivery_fee=0)), "no_saving")
         self.assertEqual(r.offer_ineligibility(fd, ctx(fulfilment="pickup")), "fulfilment")
+
+    def test_per_customer_limits_apply_to_an_unverified_phone(self):
+        """A number typed on the website counts: these offers are usable
+        there, and their limits are still enforced against that number."""
+        unverified = dict(verified=False, has_phone=True)
+        self.assertIsNone(r.offer_ineligibility(offer(first_order_only=True), ctx(**unverified)))
+        self.assertIsNone(r.offer_ineligibility(offer(per_customer_limit=1), ctx(**unverified)))
+        self.assertEqual(
+            r.offer_ineligibility(offer(first_order_only=True), ctx(has_prior_order=True, **unverified)),
+            "not_first_order")
+        self.assertEqual(
+            r.offer_ineligibility(offer(per_customer_limit=1), ctx(used_by_customer=1, **unverified)),
+            "already_used")
 
     def test_min_order_uses_subtotal_before_discount(self):
         o = offer(kind="flat", value=50, min_order_value=299)
