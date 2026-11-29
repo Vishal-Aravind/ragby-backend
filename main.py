@@ -413,6 +413,15 @@ app.include_router(web_flows_router)
 def health():
     return {"status": "ok"}
 
+
+# Google Search Console ownership proof for ragby-backend.onrender.com. The
+# Google Calendar OAuth redirect lives on this host, so it is an authorized
+# domain that Google's app verification requires us to own. Keep it.
+@app.get("/google96cfd1acb40914b3.html", include_in_schema=False)
+def google_site_verification():
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse("google-site-verification: google96cfd1acb40914b3.html")
+
 # Before the threadpool starts: cap glibc malloc arenas so worker threads
 # don't each hoard freed memory (see memlog.py).
 from memlog import mem_summary as _mem_summary, limit_malloc_arenas as _limit_malloc_arenas
