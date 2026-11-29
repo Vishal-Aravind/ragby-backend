@@ -501,7 +501,11 @@ def google_auth(project_id: str, user=Depends(verify_token)):
         f"?client_id={GOOGLE_CLIENT_ID}"
         f"&redirect_uri={GOOGLE_REDIRECT_URI}"
         "&response_type=code"
-        "&scope=https://www.googleapis.com/auth/calendar"
+        # Only freeBusy + event insert/delete are ever called. The full
+        # `calendar` scope ("see, edit, share and permanently delete all
+        # calendars") is what Google's verification review pushes back on.
+        "&scope=https://www.googleapis.com/auth/calendar.events"
+        "%20https://www.googleapis.com/auth/calendar.freebusy"
         "&access_type=offline"
         "&prompt=consent"
         f"&state={quote(state, safe='')}"
