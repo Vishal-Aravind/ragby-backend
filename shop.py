@@ -38,7 +38,7 @@ VALID_ORDER_STATUSES = set(shop_rules.ORDER_STATUSES)
 ORDER_STATUS_ALIASES = {"delivered": "completed"}
 VALID_PAYMENT_STATUSES = {"unpaid", "link_sent", "paid", "underpaid", "refunded", "not_required"}
 
-FRONTEND_URL = os.getenv("FRONTEND_URL", "https://ragby-frontend.vercel.app")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "https://askzavo.com")
 # Legacy manual-key fallback — deprecated in favor of Razorpay Partner OAuth
 # (razorpay_oauth.py) but kept alive so shops that haven't reconnected yet,
 # and payment links created before cutover, keep working. See

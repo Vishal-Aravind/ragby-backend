@@ -11,7 +11,7 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 QDRANT_URL = os.getenv("QDRANT_URL")
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
 QDRANT_COLLECTION = os.getenv("QDRANT_COLLECTION")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "https://ragby-frontend.vercel.app")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "https://askzavo.com")
 
 # Indexing worker (see jobs.py / worker_main.py). All of the GCP_* values
 # plus WORKER_URL must be set for jobs to go to Cloud Tasks; otherwise they

@@ -458,7 +458,10 @@ async def shopify_webhooks(request: Request):
         elif topic == "orders/paid":
             payload = json.loads(body_bytes)
             note_attributes = payload.get("note_attributes") or []
-            chat_id = next((a.get("value") for a in note_attributes if a.get("name") == "ragby_chat_id"), None)
+            # "ragby_chat_id" is the pre-rename key; carts created before
+            # the rename still carry it.
+            chat_id = next((a.get("value") for a in note_attributes
+                            if a.get("name") in ("askzavo_chat_id", "ragby_chat_id")), None)
             shopify_order_id = str(payload.get("id"))
 
             if chat_id:

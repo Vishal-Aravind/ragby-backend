@@ -35,7 +35,11 @@ frontend decoration — an agent could curl any endpoint an owner could. When
 adding an endpoint, decide the `tab` **and** whether it needs `min_role`.
 
 ## Config gotchas that fail silently
-- **`FRONTEND_URL`** (`config.py`) defaults to the old Vercel URL if unset. It
+- **`FRONTEND_URL`** (`config.py`) must be `https://askzavo.com` on Render (it now
+  also defaults to that, but set it explicitly). The backend itself is served as
+  `https://api.askzavo.com` (Render custom domain; the old
+  `ragby-backend.onrender.com` host still works for embeds/webhooks set up
+  earlier). `FRONTEND_URL`
   builds every customer-facing link the bot sends on WhatsApp — booking, shop,
   event registration — plus the CORS allowlist and the Google OAuth popup origin
   check. Unset means stale links go to real customers with no error.

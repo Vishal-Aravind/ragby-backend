@@ -121,7 +121,8 @@ def create_checkout_from_chat(project_id: str, chat_id: str, requested_items: li
             # let the orders/paid webhook match it back to this exact
             # conversation — Shopify carts/orders have no other built-in
             # link back to whatever created them.
-            "attributes": [{"key": "ragby_chat_id", "value": chat_id}],
+            # Merchants see this key on the order in their Shopify admin.
+            "attributes": [{"key": "askzavo_chat_id", "value": chat_id}],
         }
     })
     result = data["cartCreate"]
@@ -162,7 +163,7 @@ def mint_storefront_token(shop_domain: str, access_token: str) -> str:
           }
         }
     """
-    data = graphql(shop_domain, access_token, mutation, {"input": {"title": "Ragby Chat Widget"}})
+    data = graphql(shop_domain, access_token, mutation, {"input": {"title": "Askzavo Chat Widget"}})
     result = data["storefrontAccessTokenCreate"]
     errors = result.get("userErrors") or []
     if errors:
