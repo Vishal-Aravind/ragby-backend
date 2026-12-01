@@ -442,7 +442,7 @@ def add_template_to_waba(data: dict, user=Depends(verify_token)):
         raise HTTPException(status_code=400, detail="project_id and template_id are required")
     # Submitting templates affects the merchant's WABA quality rating, so
     # this needs the templates tab, not merely "has some role".
-    require_project_access(user.id, project_id, tab="templates")
+    require_project_access(user.id, project_id, tab="templates", min_role="admin")
 
     # Find template
     template = next((t for t in TEMPLATE_LIBRARY if t["id"] == template_id), None)
