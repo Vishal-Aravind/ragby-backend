@@ -19,7 +19,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from auth import verify_token, require_project_access
+from auth import verify_token, require_project_access, require_chat_access
 from clients import supabase
 from config import FRONTEND_URL
 from ratelimit import is_rate_limited, client_ip
@@ -344,12 +344,14 @@ class WebReplyReq(BaseModel):
 
 @router.post("/web-flows/reply")
 def web_flow_reply(req: WebReplyReq, user=Depends(verify_token)):
-    require_project_access(user.id, req.project_id, tab="conversations", min_role="admin")
+    # Was min_role="admin"; agents may now reply in chats they can see.
+    require_project_access(user.id, req.project_id, tab="conversations")
     if is_rate_limited(f"wf-reply:{req.project_id}:{user.id}", 30):
         raise HTTPException(status_code=429, detail="Too many messages - please wait a moment.")
-    chat = supabase.table("chats").select("id, project_id, channel").eq("id", req.chat_id).limit(1).execute().data
+    chat = supabase.table("chats").select("id, project_id, channel, assigned_to").eq("id", req.chat_id).limit(1).execute().data
     if not chat or chat[0]["project_id"] != req.project_id or chat[0]["channel"] != "public":
         raise HTTPException(status_code=404, detail="Conversation not found")
+    require_chat_access(user.id, req.project_id, chat[0].get("assigned_to"))
     # Any website chat (flow or plain AI): the widget / hosted page polls for
     # "[Human]" messages while the chat is in human mode. Replying puts the
     # chat in human mode so the bot doesn't answer over the person.

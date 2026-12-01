@@ -15,7 +15,7 @@ from starlette.responses import PlainTextResponse
 from clients import supabase
 from ratelimit import is_rate_limited
 from config import WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN, META_APP_ID, META_APP_SECRET
-from auth import verify_token, require_project_access
+from auth import verify_token, require_project_access, require_chat_access
 from text_split import split_message
 
 router = APIRouter()
@@ -1487,14 +1487,21 @@ async def whatsapp_reply(body: WhatsAppReplyRequest, user=Depends(verify_token))
     # any key was a 500 reached without authorization.
     project_id = _require_uuid(body.project_id)
 
-    # min_role="admin", matching every sibling endpoint in this file.
-    # Without it an agent who merely has the Integrations tab could send
-    # WhatsApp messages as the business.
-    require_project_access(user.id, project_id, tab="integrations", min_role="admin")
-
     phone_number = _valid_phone(body.phone_number)
     if not phone_number:
         raise HTTPException(status_code=400, detail="That is not a valid WhatsApp number.")
+
+    # Was admin-only (tab="integrations", min_role="admin"), so agents could
+    # take over a chat but never answer it. Now: anyone on Conversations,
+    # limited to chats they can see — an agent only their own/unassigned
+    # ones unless granted all_conversations.
+    require_project_access(user.id, project_id, tab="conversations")
+    chat_row = (
+        supabase.table("chats").select("assigned_to")
+        .eq("project_id", project_id).eq("external_id", phone_number)
+        .eq("channel", "whatsapp").limit(1).execute()
+    )
+    require_chat_access(user.id, project_id, chat_row.data[0]["assigned_to"] if chat_row.data else None)
 
     message = body.message.strip()
     if not message:

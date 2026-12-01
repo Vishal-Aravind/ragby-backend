@@ -132,6 +132,23 @@ def require_project_access(user_id: str, project_id: str, tab: str = None, min_r
     return role
 
 
+# Mirrors canSeeChat in src/lib/supabase-api.js: agents work only chats
+# assigned to them or to nobody, unless granted "all_conversations" on the
+# Team tab; owner/admin see every chat.
+ALL_CONVERSATIONS_PERMISSION = "all_conversations"
+
+
+def require_chat_access(user_id: str, project_id: str, assigned_to) -> str:
+    """Conversations-tab gate plus the per-chat assignment rule. Raises 404
+    (not 403) for a chat the agent can't see, so ids aren't confirmed."""
+    require_project_access(user_id, project_id, tab="conversations")
+    role, permissions = get_project_access(user_id, project_id)
+    if role == "agent" and ALL_CONVERSATIONS_PERMISSION not in permissions:
+        if assigned_to and assigned_to != user_id:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    return role
+
+
 # -------------------------------------------------
 # LOGIN/SIGNUP BRUTE-FORCE PROTECTION
 # -------------------------------------------------
