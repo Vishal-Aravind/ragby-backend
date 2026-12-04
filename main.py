@@ -53,6 +53,7 @@ from shop_offers import router as shop_offers_router
 from shop_invoice import router as shop_invoice_router
 from appointments import router as appointments_router
 from events import router as events_router
+from reminders import router as reminders_router
 from content_gaps import router as content_gaps_router
 from auth import router as auth_router
 from shopify_oauth import router as shopify_router
@@ -152,6 +153,20 @@ def run_appointment_reminders():
         sentry_sdk.capture_exception(e)
         print(f"Scheduler: reminder job error: {e}")
         _record_job_run("appointment_reminders", started_at, "failure", {"error": str(e)})
+
+
+def run_service_reminders():
+    """Runs every hour - Service & AMC reminders (Reminders tab)."""
+    from datetime import datetime, timezone
+    started_at = datetime.now(timezone.utc)
+    try:
+        from reminders import run_service_reminders as job
+        job()
+        _record_job_run("service_reminders", started_at, "success")
+    except Exception as e:
+        sentry_sdk.capture_exception(e)
+        print(f"Scheduler: service reminder job error: {e}")
+        _record_job_run("service_reminders", started_at, "failure", {"error": str(e)})
 
 
 def run_appointment_followups():
@@ -295,6 +310,7 @@ async def lifespan(app: FastAPI):
         scheduler = BackgroundScheduler()
         scheduler.add_job(run_appointment_reminders, 'interval', hours=1, id='appointment_reminders')
         scheduler.add_job(run_appointment_followups, 'interval', hours=1, id='appointment_followups')
+        scheduler.add_job(run_service_reminders, 'interval', hours=1, id='service_reminders')
         scheduler.add_job(run_scheduled_campaigns, 'interval', seconds=30, id='scheduled_campaigns')
         scheduler.add_job(run_shopify_reconciliation, 'interval', hours=6, id='shopify_reconciliation')
         scheduler.add_job(run_release_expired_holds, 'interval', minutes=2, id='appointment_hold_release')
@@ -398,6 +414,7 @@ app.include_router(shop_offers_router)
 app.include_router(shop_invoice_router)
 app.include_router(appointments_router)
 app.include_router(events_router)
+app.include_router(reminders_router)
 app.include_router(content_gaps_router)
 app.include_router(auth_router)
 app.include_router(shopify_router)

@@ -835,6 +835,13 @@ def _process_single_message(value, message, project_id, phone_number_id, token):
         else:
             return {"status": "ignored"}
 
+        # Service/AMC reminder buttons work with or without a flow session.
+        from reminders import is_reminder_payload, handle_tap
+        if is_reminder_payload(trigger):
+            send_typing_indicator(wa_message_id, phone_number_id, token)
+            handle_tap(trigger, from_number, project_id, phone_number_id, token, chat_id)
+            return {"status": "ok"}
+
         session = get_session(project_id, from_number)
         # A tap always gets an answer: show the typing dots meanwhile.
         send_typing_indicator(wa_message_id, phone_number_id, token)
@@ -860,6 +867,11 @@ def _process_single_message(value, message, project_id, phone_number_id, token):
         payload = str((message.get("button") or {}).get("payload") or "")
         # A template button that carries an action (appointment Reschedule /
         # Cancel) works exactly like the same button on a normal message.
+        from reminders import is_reminder_payload, handle_tap
+        if is_reminder_payload(payload):
+            send_typing_indicator(wa_message_id, phone_number_id, token)
+            handle_tap(payload, from_number, project_id, phone_number_id, token, chat_id)
+            return {"status": "ok"}
         if payload.startswith(("reschedule_", "cancel_appt_")):
             send_typing_indicator(wa_message_id, phone_number_id, token)
             handle_interactive(get_session(project_id, from_number) or {}, payload,

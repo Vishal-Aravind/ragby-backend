@@ -133,9 +133,10 @@ PLAN_LIMITS = {
     # "25 documents / 3 sources" counters were confusing to merchants, and a
     # typical small business needs ~5-10 items (menu/price list, FAQ note,
     # website, a sheet, a few PDFs), so Pro covers that with room to spare.
-    "free":     {"conversations": 300,   "seats": 1,   "items": 3,  "maxFileMB": 10},
-    "pro":      {"conversations": 5000,  "seats": 5,   "items": 15, "maxFileMB": 25},
-    "business": {"conversations": 25000, "seats": 100, "items": 50, "maxFileMB": 49},
+    # reminderCustomers: rows on the Reminders tab (customer_plans).
+    "free":     {"conversations": 300,   "seats": 1,   "items": 3,  "maxFileMB": 10, "reminderCustomers": 25},
+    "pro":      {"conversations": 5000,  "seats": 5,   "items": 15, "maxFileMB": 25, "reminderCustomers": 2000},
+    "business": {"conversations": 25000, "seats": 100, "items": 50, "maxFileMB": 49, "reminderCustomers": 20000},
 }
 
 # Hard ceilings that apply on EVERY plan, including business. Embedding is

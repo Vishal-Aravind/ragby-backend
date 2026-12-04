@@ -1540,6 +1540,10 @@ def create_appointment(
         sentry_sdk.capture_exception(e)
         print(f"WhatsApp confirmation error: {e}")
 
+    from reminders import note_appointment_booked
+    note_appointment_booked(project_id, (customer_phone or "").replace("+", "").replace(" ", ""),
+                            appointment.get("service_id") or service_id)
+
     if by_owner:
         pass  # the owner just made this booking themselves
     elif needs_approval:

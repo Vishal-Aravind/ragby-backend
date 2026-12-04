@@ -2135,6 +2135,22 @@ async def razorpay_webhook(request: Request):
                 reg_res = supabase.table("event_registrations").select("*").eq("payment_id", payment_link_id).maybe_single().execute()
                 registration = reg_res.data if reg_res else None
                 if not registration:
+                    # Service/AMC renewal (reminders.create_renewal_link).
+                    cp_res = supabase.table("customer_plans").select("*") \
+                        .eq("renewal_payment_id", payment_link_id).limit(1).execute()
+                    customer_plan = cp_res.data[0] if cp_res.data else None
+                    if not customer_plan:
+                        return {"status": "ok"}
+                    if not _verify_razorpay_signature(body_bytes, signature, customer_plan["project_id"]):
+                        raise HTTPException(status_code=400, detail="Invalid signature")
+                    if already_processed("razorpay-payment", payment_link_id):
+                        return {"status": "duplicate_ignored"}
+                    from reminders import handle_renewal_paid
+                    try:
+                        paid_paise = int(link_entity.get("amount_paid") or link_entity.get("amount") or 0)
+                    except (TypeError, ValueError):
+                        paid_paise = 0
+                    handle_renewal_paid(customer_plan, paid_paise)
                     return {"status": "ok"}
                 if not _verify_razorpay_signature(body_bytes, signature, registration["project_id"]):
                     raise HTTPException(status_code=400, detail="Invalid signature")
