@@ -36,10 +36,8 @@ MAX_PER_RUN = 500     # rows per page in the hourly job
 MAX_PAGES = 40        # 20,000 rows: the Business plan's customer cap
 MAX_IMPORT_ROWS = 2000
 
-SERVICE_TEMPLATE = "service_due_reminder"
-RENEWAL_TEMPLATE = "plan_renewal_reminder"      # Renew now / Not now / Call me / Stop
-OLD_RENEWAL_TEMPLATE = "amc_renewal_reminder"   # Renew now / Call me / Stop (pre "Not now")
-WINBACK_TEMPLATE = "plan_comeback"              # MARKETING: the one follow-up after "Not now"
+# Template names depend on the plan's "Not now" / "Stop" switches:
+# template_library.reminder_template().
 
 # Button payload prefixes. Every handler re-checks that the customer_plan
 # belongs to the tapping phone and project, so a forged id does nothing.
@@ -223,82 +221,55 @@ def _label(customer: dict, plan: dict) -> str:
     return (customer.get("item_note") or plan.get("name") or "service").strip()[:60]
 
 
-def _send_service_reminder(customer: dict, plan: dict, wa: dict) -> None:
+_PREFIX_FOR = {"book": P_BOOK, "done": P_DONE, "stop": P_STOP, "renew": P_RENEW, "later": P_LATER, "call": P_CALL}
+
+
+def _send_reminder(kind: str, customer: dict, plan: dict, wa: dict, params: list, fallback_text: str) -> None:
+    """Template with the buttons this plan switched on ("Not now", "Stop");
+    without an approved template, the same buttons as an interactive message,
+    which only arrives inside WhatsApp's 24-hour window."""
     from appointments import _send_appt_template
+    from template_library import reminder_template, REMINDER_BUTTON_LABELS
     from whatsapp import send_whatsapp_buttons
-    name = (customer.get("customer_name") or "there").strip() or "there"
-    label = _label(customer, plan)
-    due = fmt_date(customer["next_service_date"])
+    name, keys = reminder_template(kind, plan.get("show_not_now"), plan.get("show_stop"))
     cid = customer["id"]
-    sent = _send_appt_template(
-        SERVICE_TEMPLATE, customer["customer_phone"], [name, label, due],
+    if _send_appt_template(name, customer["customer_phone"], params, wa["phone_number_id"], wa["token"],
+                           button_payloads=[_PREFIX_FOR[k] + cid for k in keys]):
+        return
+    if len(keys) > 3:   # interactive messages allow 3 buttons; replying reaches the team anyway
+        keys = [k for k in keys if k != "call"]
+    send_whatsapp_buttons(
+        customer["customer_phone"], fallback_text,
+        [{"id": _PREFIX_FOR[k] + cid,
+          "title": "Stop messages" if (kind == "comeback" and k == "stop") else REMINDER_BUTTON_LABELS[k]}
+         for k in keys],
         wa["phone_number_id"], wa["token"],
-        button_payloads=[P_BOOK + cid, P_DONE + cid, P_STOP + cid],
     )
-    if not sent:
-        # Arrives only inside WhatsApp's 24-hour window - see the template
-        # note in _send_appt_template.
-        send_whatsapp_buttons(
-            customer["customer_phone"],
-            f"Hi {name}! Your {label} service is due on {due}. Tap below to book a visit.",
-            [{"id": P_BOOK + cid, "title": "Book visit"},
-             {"id": P_DONE + cid, "title": "Already done"},
-             {"id": P_STOP + cid, "title": "Stop reminders"}],
-            wa["phone_number_id"], wa["token"],
-        )
+
+
+def _first_name(customer: dict) -> str:
+    return (customer.get("customer_name") or "there").strip() or "there"
+
+
+def _send_service_reminder(customer: dict, plan: dict, wa: dict) -> None:
+    name, label, due = _first_name(customer), _label(customer, plan), fmt_date(customer["next_service_date"])
+    _send_reminder("service", customer, plan, wa, [name, label, due],
+                   f"Hi {name}! Your {label} service is due on {due}. Tap below to book a visit.")
 
 
 def _send_renewal_reminder(customer: dict, plan: dict, wa: dict) -> None:
-    from appointments import _send_appt_template
-    from whatsapp import send_whatsapp_buttons
-    name = (customer.get("customer_name") or "there").strip() or "there"
-    label = _label(customer, plan)
+    name, label = _first_name(customer), _label(customer, plan)
     end = fmt_date(customer["contract_end_date"])
     price = fmt_money(plan.get("renewal_price")) or "the renewal amount"
-    cid = customer["id"]
-    params = [name, label, end, price]
-    # Merchants who approved the older 3-button template before "Not now"
-    # existed keep getting reminders through it until they add the new one.
-    sent = _send_appt_template(
-        RENEWAL_TEMPLATE, customer["customer_phone"], params, wa["phone_number_id"], wa["token"],
-        button_payloads=[P_RENEW + cid, P_LATER + cid, P_CALL + cid, P_STOP + cid],
-    ) or _send_appt_template(
-        OLD_RENEWAL_TEMPLATE, customer["customer_phone"], params, wa["phone_number_id"], wa["token"],
-        button_payloads=[P_RENEW + cid, P_CALL + cid, P_STOP + cid],
-    )
-    if not sent:
-        # Interactive buttons max out at 3; inside the 24-hour window the
-        # customer can simply reply to reach the team, so "Call me" goes.
-        send_whatsapp_buttons(
-            customer["customer_phone"],
-            f"Hi {name}! Your {label} plan ends on {end}. Renew for {price} to continue.",
-            [{"id": P_RENEW + cid, "title": "Renew now"},
-             {"id": P_LATER + cid, "title": "Not now"},
-             {"id": P_STOP + cid, "title": "Stop reminders"}],
-            wa["phone_number_id"], wa["token"],
-        )
+    _send_reminder("renewal", customer, plan, wa, [name, label, end, price],
+                   f"Hi {name}! Your {label} plan ends on {end}. Renew for {price} to continue.")
 
 
 def _send_winback(customer: dict, plan: dict, wa: dict) -> None:
-    from appointments import _send_appt_template
-    from whatsapp import send_whatsapp_buttons
-    name = (customer.get("customer_name") or "there").strip() or "there"
-    label = _label(customer, plan)
+    name, label = _first_name(customer), _label(customer, plan)
     price = fmt_money(plan.get("renewal_price")) or "the usual price"
-    cid = customer["id"]
-    sent = _send_appt_template(
-        WINBACK_TEMPLATE, customer["customer_phone"], [name, label, price],
-        wa["phone_number_id"], wa["token"],
-        button_payloads=[P_RENEW + cid, P_STOP + cid],
-    )
-    if not sent:
-        send_whatsapp_buttons(
-            customer["customer_phone"],
-            f"Hi {name}! We'd love to have you back. Restart your {label} plan for {price} anytime - tap below.",
-            [{"id": P_RENEW + cid, "title": "Renew now"},
-             {"id": P_STOP + cid, "title": "Stop messages"}],
-            wa["phone_number_id"], wa["token"],
-        )
+    _send_reminder("comeback", customer, plan, wa, [name, label, price],
+                   f"Hi {name}! We'd love to have you back. Restart your {label} plan for {price} anytime - tap below.")
 
 
 def month_bounds(today: date) -> tuple:
@@ -409,9 +380,18 @@ def run_service_reminders() -> None:
                             stage = new
                     # Every nudge used up and the end date passed: lapsed.
                     if days_until < 0 and stage >= len(offs):
-                        supabase.table("customer_plans").update({"status": "expired"}) \
+                        update = {"status": "expired"}
+                        # Customers who simply never answered ("ghosts") get
+                        # the same one follow-up as "Not now", unless one is
+                        # already planned. Stop (opted_out) is never in here.
+                        if not c.get("winback_due") and not c.get("winback_sent_at"):
+                            due = winback_due_date(local_today, ced, plan.get("winback_days"))
+                            if due:
+                                update["winback_due"] = due.isoformat()
+                        expired = supabase.table("customer_plans").update(update) \
                             .eq("id", c["id"]).eq("status", "active").execute()
-                        _log(c, "expired", {"end": ced.isoformat()})
+                        if expired.data:
+                            _log(c, "expired", {"end": ced.isoformat(), "follow_up_on": update.get("winback_due")})
             except Exception as e:
                 print(f"Service reminder error for {c.get('id')}: {e}")
                 failed += 1
@@ -746,6 +726,8 @@ class PlanIn(BaseModel):
     switch_plan_ids: List[str] = Field(default_factory=list, max_length=MAX_SWITCH_PLANS)
     winback_days: Optional[int] = Field(default=None, ge=1, le=730)
     sorry_message: Optional[str] = Field(default=None, max_length=500)
+    show_not_now: bool = False
+    show_stop: bool = False
     is_active: bool = True
 
 
@@ -807,6 +789,8 @@ def _plan_payload(body: PlanIn, plan_id: Optional[str] = None) -> dict:
         "switch_plan_ids": switch_ids if body.contract_days else [],
         "winback_days": body.winback_days if body.contract_days else None,
         "sorry_message": (body.sorry_message or "").strip() or None,
+        "show_not_now": body.show_not_now and bool(body.contract_days),
+        "show_stop": body.show_stop,
         "is_active": body.is_active,
     }
 

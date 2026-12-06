@@ -110,65 +110,6 @@ TEMPLATE_LIBRARY = [
         "language": "en_US",
     },
     {
-        "id": "service_due_reminder",
-        "category": "UTILITY",
-        "industry": "Appointments",
-        "also_in": ["Healthcare / Services", "B2B / Services"],
-        "name": "service_due_reminder",
-        "display_name": "Service Due Reminder",
-        "description": "Sent by Reminders when a customer's service is due, with Book visit / Already done / Stop buttons",
-        "preview": "Hi {Name}! Your {Product} service is due on {Date}. Tap below to book a visit.",
-        "components": [
-            {"type": "BODY", "text": "Hi {{1}}! Your {{2}} service is due on {{3}}. Tap below to book a visit."},
-            {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "Book visit"},
-                                            {"type": "QUICK_REPLY", "text": "Already done"},
-                                            {"type": "QUICK_REPLY", "text": "Stop reminders"}]},
-        ],
-        "example_body": ["Asha", "Kent RO", "14 Jan 2027"],
-        "variables": ["Customer name", "Product / plan", "Due date"],
-        "language": "en_US",
-    },
-    {
-        # Replaces amc_renewal_reminder (3 buttons, no "Not now"); reminders.py
-        # still falls back to that one for merchants who approved it earlier.
-        "id": "plan_renewal_reminder",
-        "category": "UTILITY",
-        "industry": "Appointments",
-        "also_in": ["Healthcare / Services", "B2B / Services", "All businesses"],
-        "name": "plan_renewal_reminder",
-        "display_name": "Plan Renewal Reminder",
-        "description": "Sent by Reminders before a membership / plan / AMC ends, with Renew now / Not now / Call me / Stop buttons",
-        "preview": "Hi {Name}! Your {Plan} plan ends on {Date}. Renew for {Amount} to continue.",
-        "components": [
-            {"type": "BODY", "text": "Hi {{1}}! Your {{2}} plan ends on {{3}}. Renew for {{4}} to continue."},
-            {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "Renew now"},
-                                            {"type": "QUICK_REPLY", "text": "Not now"},
-                                            {"type": "QUICK_REPLY", "text": "Call me"},
-                                            {"type": "QUICK_REPLY", "text": "Stop reminders"}]},
-        ],
-        "example_body": ["Asha", "Gym monthly", "31 Mar 2027", "\u20b91,500"],
-        "variables": ["Customer name", "Product / plan", "End date", "Renewal amount"],
-        "language": "en_US",
-    },
-    {
-        "id": "plan_comeback",
-        "category": "MARKETING",
-        "industry": "Appointments",
-        "also_in": ["Healthcare / Services", "B2B / Services", "All businesses"],
-        "name": "plan_comeback",
-        "display_name": "Plan Come-back Follow-up",
-        "description": "Sent by Reminders once, some time after a customer tapped \"Not now\" on a renewal",
-        "preview": "Hi {Name}! We'd love to have you back. Restart your {Plan} plan for {Amount} anytime - tap below.",
-        "components": [
-            {"type": "BODY", "text": "Hi {{1}}! We'd love to have you back. Restart your {{2}} plan for {{3}} anytime - tap below."},
-            {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "Renew now"},
-                                            {"type": "QUICK_REPLY", "text": "Stop messages"}]},
-        ],
-        "example_body": ["Asha", "Gym monthly", "\u20b91,500"],
-        "variables": ["Customer name", "Product / plan", "Amount"],
-        "language": "en_US",
-    },
-    {
         "id": "appointment_confirmed",
         "category": "UTILITY",
         "industry": "Appointments",
@@ -478,6 +419,64 @@ TEMPLATE_LIBRARY = [
 
 
 # -------------------------------------------------
+# Reminders tab templates
+# -------------------------------------------------
+# The "Not now" and "Stop" buttons are switched on per plan by the merchant,
+# but an approved template's buttons are fixed - so every combination is its
+# own template. reminders.py picks one per plan with reminder_template(); the
+# Reminders tab adds exactly the ones a merchant needs, so they're hidden
+# from the general library. amc_renewal_reminder / service_due_reminder keep
+# their original names and text: merchants approved them before the switches.
+REMINDER_BUTTON_LABELS = {"book": "Book visit", "done": "Already done", "stop": "Stop reminders",
+                          "renew": "Renew now", "later": "Not now", "call": "Call me"}
+_SERVICE_BODY = "Hi {{1}}! Your {{2}} service is due on {{3}}. Tap below to book a visit."
+_RENEWAL_BODY = "Hi {{1}}! Your {{2}} plan ends on {{3}}. Renew for {{4}} to continue."
+_COMEBACK_BODY = "Hi {{1}}! We'd love to have you back. Restart your {{2}} plan for {{3}} anytime - tap below."
+_SERVICE_EX, _RENEWAL_EX, _COMEBACK_EX = (["Asha", "Kent RO", "14 Jan 2027"],
+                                          ["Asha", "Gym monthly", "31 Mar 2027", "₹1,500"],
+                                          ["Asha", "Gym monthly", "₹1,500"])
+
+# (kind, not_now, stop) -> (name, display name, category, body, example, button keys)
+REMINDER_TEMPLATE_SPECS = {
+    ("service", False, True): ("service_due_reminder", "Service Due Reminder", "UTILITY", _SERVICE_BODY, _SERVICE_EX, ["book", "done", "stop"]),
+    ("service", False, False): ("service_due_basic", "Service Due Reminder (no Stop)", "UTILITY", _SERVICE_BODY, _SERVICE_EX, ["book", "done"]),
+    ("renewal", False, True): ("amc_renewal_reminder", "Plan Renewal Reminder", "UTILITY",
+                               "Hi {{1}}! Your {{2}} plan ends on {{3}}. Renew for {{4}} to stay covered.", _RENEWAL_EX, ["renew", "call", "stop"]),
+    ("renewal", False, False): ("plan_renewal_basic", "Plan Renewal Reminder (no Stop)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "call"]),
+    ("renewal", True, False): ("plan_renewal_notnow", "Plan Renewal Reminder (Not now)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "later", "call"]),
+    ("renewal", True, True): ("plan_renewal_reminder", "Plan Renewal Reminder (Not now + Stop)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "later", "call", "stop"]),
+    ("comeback", False, True): ("plan_comeback", "Plan Come-back Follow-up", "MARKETING", _COMEBACK_BODY, _COMEBACK_EX, ["renew", "stop"]),
+    ("comeback", False, False): ("plan_comeback_basic", "Plan Come-back Follow-up (no Stop)", "MARKETING", _COMEBACK_BODY, _COMEBACK_EX, ["renew"]),
+}
+
+
+def reminder_template(kind: str, not_now: bool = False, stop: bool = False) -> tuple:
+    """(template name, button keys) for a plan's switches. Only renewals
+    have "Not now"."""
+    spec = REMINDER_TEMPLATE_SPECS[(kind, bool(not_now) and kind == "renewal", bool(stop))]
+    return spec[0], spec[5]
+
+
+for (_kind, _nn, _stop), (_name, _display, _cat, _body, _ex, _keys) in REMINDER_TEMPLATE_SPECS.items():
+    TEMPLATE_LIBRARY.append({
+        "id": _name, "name": _name, "category": _cat, "industry": "Appointments", "hidden": True,
+        "display_name": _display,
+        "description": "Sent by the Reminders tab",
+        "preview": _body,
+        "components": [
+            {"type": "BODY", "text": _body},
+            {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY",
+                                             "text": "Stop messages" if (_kind == "comeback" and k == "stop") else REMINDER_BUTTON_LABELS[k]}
+                                            for k in _keys]},
+        ],
+        "example_body": _ex,
+        "variables": ["Customer name", "Product / plan"] + (["Due date"] if _kind == "service" else
+                                                          ["End date", "Renewal amount"] if _kind == "renewal" else ["Amount"]),
+        "language": "en_US",
+    })
+
+
+# -------------------------------------------------
 # GET TEMPLATE LIBRARY
 # -------------------------------------------------
 @router.get("/template-library")
@@ -486,7 +485,7 @@ def get_template_library(user=Depends(verify_token)):
 
     Static content, but it was the one endpoint here with no auth at all —
     no reason for it to be readable without an account."""
-    return TEMPLATE_LIBRARY
+    return [t for t in TEMPLATE_LIBRARY if not t.get("hidden")]
 
 
 # -------------------------------------------------
