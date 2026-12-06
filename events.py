@@ -118,7 +118,6 @@ class EventUpdate(BaseModel):
     is_active: Optional[bool] = None
     page_json: Optional[list] = None
     form_schema: Optional[list] = None
-    bot_can_register: Optional[bool] = None
     send_wa_confirmation: Optional[bool] = None
     # Ticket price. 0 or null = free.
     price: Optional[float] = Field(None, ge=0, le=MAX_EVENT_PRICE)
@@ -160,7 +159,7 @@ def list_events(project_id: str, user=Depends(verify_token)):
             "id, project_id, title, description, banner_url, event_date, "
             "event_time, location, capacity, registration_deadline, "
             "contact_phone, accent_color, page_json, form_schema, "
-            "is_active, bot_can_register, send_wa_confirmation, price, created_at"
+            "is_active, send_wa_confirmation, price, created_at"
         ) \
         .eq("project_id", project_id) \
         .order("created_at", desc=True) \
@@ -300,13 +299,11 @@ def update_registration(registration_id: str, body: RegistrationStatusUpdate, us
 # per-event, off by default).
 # -------------------------------------------------
 def get_bot_registrable_events(project_id: str) -> list:
-    """Cheap existence check — does this project have ANY event the
-    merchant opted into bot registration for? Used purely to gate whether
-    EVENT_TOOLS get added to active_tools at all in chat.py's run_chat."""
+    """Cheap existence check - does this project have ANY active event?
+    Gates whether EVENT_TOOLS are offered in chat.py's run_chat."""
     res = supabase.table("events").select("id") \
         .eq("project_id", project_id) \
         .eq("is_active", True) \
-        .eq("bot_can_register", True) \
         .limit(1).execute()
     return res.data or []
 
@@ -324,7 +321,6 @@ def get_upcoming_events_for_ai(project_id: str) -> list:
         .select("id, title, description, event_date, event_time, location, capacity, registration_deadline, price") \
         .eq("project_id", project_id) \
         .eq("is_active", True) \
-        .eq("bot_can_register", True) \
         .execute()
     events = res.data or []
 
@@ -382,18 +378,12 @@ def find_event_by_title(project_id: str, title: str) -> list:
 
 
 def get_registrations_for_phone(
-    project_id: str, phone: str, limit: int = 20, bot_registrable_only: bool = False
+    project_id: str, phone: str, limit: int = 20
 ) -> list:
     """Used by 'check my registrations' and 'cancel my registration' — the
     customer's own non-cancelled registrations across the project's events
     (a customer can be registered for more than one). Two-query approach
     since no tracked migration proves a real FK exists here.
-
-    bot_registrable_only exists because the chat tools are switched on by a
-    PROJECT-level check: one event with bot_can_register turned the tools on
-    for every event in the project, so the bot could cancel registrations
-    for events the merchant had deliberately left opted out. The chat path
-    passes True; the dashboard has no such restriction.
     """
     # Normalised the same way writes are (_valid_phone strips to digits),
     # so a number stored via a different path still matches.
@@ -422,8 +412,6 @@ def get_registrations_for_phone(
         .select("id, title, event_date, event_time, location") \
         .eq("project_id", project_id) \
         .in_("id", event_ids)
-    if bot_registrable_only:
-        events_query = events_query.eq("bot_can_register", True)
     events_res = events_query.execute()
     events_by_id = {e["id"]: e for e in (events_res.data or [])}
 

@@ -173,7 +173,7 @@ class PublicChatRequest(BaseModel):
     # Only ever "shopify" (the storefront widget extension) today — anything
     # else falls back to the generic "public" channel. Whitelisted rather
     # than trusted as free text at the one place it's consumed below, since
-    # this string directly controls which paid tools (e.g. SHOPIFY_CART_TOOLS)
+    # this string directly controls which tools and prompt rules
     # get offered to the model for this conversation.
     channel: Optional[str] = None
     # Durable per-browser id (widget.js's rag_user_id). Distinct from
@@ -241,112 +241,10 @@ def save_message(chat_id: str, role: str, content: str):
 
 
 # -------------------------------------------------
-# AGENTIC ACTIONS — bot-can-book (opt-in, see appointment_settings.bot_can_book)
+# READ-ONLY LOOKUPS
+# The AI answers questions and hands out links (booking page, shop,
+# event page). It never books, cancels or builds a checkout itself.
 # -------------------------------------------------
-def get_appointment_settings_if_bookable(project_id: str):
-    """None unless the merchant has explicitly turned on in-chat booking."""
-    res = supabase.table("appointment_settings").select("bot_can_book").eq("project_id", project_id).maybe_single().execute()
-    data = res.data if res else None
-    return data if data and data.get("bot_can_book") else None
-
-
-APPOINTMENT_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "list_appointment_services",
-            "description": (
-                "Get the list of bookable services/appointment types this business offers (name, duration, "
-                "description). Always call this before checking availability or booking if you don't already "
-                "know which service the customer wants — never guess or invent a service name."
-            ),
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "check_appointment_availability",
-            "description": "Check which appointment time slots are free on a given date, for a specific service. Always call this before proposing a specific time to the customer.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "date": {"type": "string", "description": "Date to check, format YYYY-MM-DD"},
-                    "service_name": {"type": "string", "description": "Exact service name as shown by list_appointment_services — required whenever the business offers more than one service"},
-                },
-                "required": ["date", "service_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "book_appointment",
-            "description": (
-                "Book a confirmed appointment slot. Only call this AFTER the customer has explicitly "
-                "agreed to a specific date and time you already checked and proposed to them. Never call "
-                "this on the first mention of wanting an appointment, and never guess or assume a "
-                "date/time the customer hasn't confirmed."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "date": {"type": "string", "description": "Confirmed date, format YYYY-MM-DD"},
-                    "time": {"type": "string", "description": "Confirmed start time, format HH:MM (24-hour)"},
-                    "service_name": {"type": "string", "description": "Exact service name as shown by list_appointment_services — required whenever the business offers more than one service"},
-                    "customer_name": {"type": "string", "description": "The customer's name — only ask for this if it isn't already known from this conversation channel"},
-                    "customer_phone": {"type": "string", "description": "Customer's phone number — only ask for this if it isn't already known from this conversation channel"},
-                },
-                "required": ["date", "time", "service_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_appointment",
-            "description": (
-                "Cancel the customer's upcoming appointment. If the customer has more than one upcoming "
-                "appointment, you MUST call check_my_appointments first (if you haven't already) and pass the "
-                "exact date and time of the ONE they mean — never omit date/time when more than one exists, "
-                "and never guess which one based on the customer's wording alone. Always state which "
-                "appointment (date, time, service) you're about to cancel and get the customer's explicit yes "
-                "on THIS SPECIFIC action before calling this — cancelling is its own separate confirmation, "
-                "never reuse a 'yes' from earlier in the conversation that was about something else (like "
-                "booking). CRITICAL: once you've stated a specific date AND time back to the customer (e.g. "
-                "'you have an appointment at 3:30 PM on Thursday'), you already know both — when they confirm, "
-                "pass BOTH that exact date and that exact time in this same call. Never call with only the "
-                "date once you've already stated a specific time out loud; dropping the time you just "
-                "mentioned is a bug, not a safe default."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "customer_phone": {"type": "string", "description": "Customer's phone number — only ask for this if it isn't already known from this conversation channel"},
-                    "date": {"type": "string", "description": "The exact date (YYYY-MM-DD) of the appointment to cancel — required if the customer has more than one upcoming appointment"},
-                    "time": {"type": "string", "description": "The exact start time of the appointment to cancel — required if the customer has more than one appointment on that date. If you already stated a specific time to the customer, always include it here."},
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "check_my_appointments",
-            "description": "Look up the customer's own upcoming appointments (date, time, service). Read-only — cannot book, change, or cancel anything.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "customer_phone": {"type": "string", "description": "Customer's phone number — only ask for this if it isn't already known from this conversation channel"},
-                },
-                "required": [],
-            },
-        },
-    },
-]
-
-
 SHOP_READONLY_TOOLS = [
     {
         "type": "function",
@@ -376,50 +274,7 @@ SHOP_READONLY_TOOLS = [
     },
 ]
 
-# Only ever added to active_tools when channel == "shopify" (see run_chat) —
-# the Shopify storefront widget's checkout hands off to Shopify's own
-# hosted checkout via a real Storefront API cart, NOT Razorpay — Shopify's
-# API License prohibits an app-hosted alternative to Shopify Checkout on a
-# merchant's own storefront.
-SHOPIFY_CART_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_shopify_checkout_link",
-            "description": (
-                "Create a real Shopify checkout link for items the customer has explicitly confirmed. Always "
-                "call browse_shop_catalog first if you haven't already, so item names are accurate. Read back "
-                "the exact items and quantities and get the customer's explicit yes BEFORE calling this — never "
-                "call it on a first mention of wanting to buy. You cannot take payment yourself in this chat — "
-                "after this runs, ALWAYS include the exact checkout_url it returns verbatim in your reply, and "
-                "tell the customer to tap it to enter their address and pay securely on the store's own checkout."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "product_name": {"type": "string", "description": "Exact product name as shown by browse_shop_catalog"},
-                                "quantity": {"type": "integer"},
-                            },
-                            "required": ["product_name", "quantity"],
-                        },
-                    },
-                },
-                "required": ["items"],
-            },
-        },
-    },
-]
-
-
-# Only ever added when the project has at least one event with
-# bot_can_register on (see get_bot_registrable_events in events.py) —
-# per-event opt-in, not project-wide, since a merchant may want automation
-# on a public webinar but not an invite-only event running the same week.
+# Added whenever the project has an active, upcoming event.
 EVENT_TOOLS = [
     {
         "type": "function",
@@ -471,78 +326,12 @@ EVENT_TOOLS = [
                 "required": [],
             },
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_event_registration",
-            "description": (
-                "Cancel the customer's registration for a specific event. If the customer is registered for "
-                "more than one event, you MUST call check_my_event_registrations first (if you haven't already) "
-                "and pass the exact event title of the ONE they mean — never omit it when more than one exists, "
-                "and never guess based on wording alone. Always state which event's registration you're about "
-                "to cancel and get the customer's explicit yes on THIS SPECIFIC action before calling this — "
-                "never reuse a 'yes' from earlier in the conversation about something else (like registering)."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "customer_phone": {"type": "string", "description": "Customer's phone number — only ask for this if it isn't already known from this conversation channel"},
-                    "event_title": {"type": "string", "description": "The exact title of the event whose registration to cancel — required if the customer has more than one registration. If you already stated a specific event to the customer, always include it here."},
-                },
-                "required": [],
-            },
-        },
-    },
+    }
 ]
 
 
-def _get_known_customer_name(project_id: str, channel: str, external_id: str) -> Optional[str]:
-    """WhatsApp already knows the sender's real profile name (captured at
-    message time — see whatsapp.py) — use that instead of making the model
-    ask for or guess a name."""
-    if channel != "whatsapp" or not external_id:
-        return None
-    res = supabase.table("leads").select("name").eq("project_id", project_id).eq("phone", external_id).maybe_single().execute()
-    data = res.data if res else None
-    return (data or {}).get("name")
-
-
-def _normalize_time_str(time_str: str) -> str:
-    """The model is told to always send 24-hour 'HH:MM', but doesn't
-    reliably do so. A silent format mismatch here (e.g. '4:30 PM' or
-    '16:30:00' instead of exactly '16:30') would make a genuinely available
-    slot fail the availability re-check below and silently reject a real
-    booking — so normalize common variants instead of trusting the model."""
-    cleaned = time_str.strip()
-    for fmt in ("%H:%M", "%I:%M %p", "%I:%M%p", "%H:%M:%S"):
-        try:
-            return datetime.strptime(cleaned, fmt).strftime("%H:%M")
-        except ValueError:
-            continue
-    raise ValueError(f"Couldn't understand the time '{time_str}' — ask the customer for a clear time like 3:30 PM.")
-
-
-def _with_day_of_week(appts: list) -> list:
-    """LLMs are unreliable at computing which weekday an arbitrary date
-    falls on — left to guess, the model will happily echo back whatever
-    day name the customer said, even when it doesn't match the actual
-    date. Compute it deterministically here instead of trusting the model."""
-    result = []
-    for a in appts:
-        day_name = datetime.strptime(a["appointment_date"], "%Y-%m-%d").strftime("%A")
-        result.append({
-            "date": a["appointment_date"],
-            "day_of_week": day_name,
-            "time": a["start_time"],
-            "service": a["service_name"],
-            "status": a["status"],
-        })
-    return result
-
-
 def _event_day_of_week(date_str: Optional[str]) -> Optional[str]:
-    """Same reasoning as _with_day_of_week — never let the model compute a
+    """Never let the model compute a
     weekday itself. event_date is optional (some events are undated/ongoing),
     so this tolerates a missing or unparseable date."""
     if not date_str:
@@ -582,134 +371,31 @@ def _shape_registration_for_ai(r: dict) -> dict:
     }
 
 
-def execute_appointment_tool(name: str, args: dict, project_id: str, channel: str, external_id: str) -> dict:
-    """Never trusts the model's parameters as final — create_appointment
-    re-validates the slot is actually still free, and service names are
-    always re-resolved against the real appointment_services table (the
-    model only ever sees a name, never an internal id)."""
-    from appointments import get_available_slots, create_appointment, get_latest_upcoming_appointment, get_upcoming_appointments, cancel_appointment as cancel_appointment_fn, find_service_by_name
-
-    try:
-        if name == "list_appointment_services":
-            res = supabase.table("appointment_services").select("name, description, duration_minutes").eq("project_id", project_id).eq("is_active", True).eq("is_hidden", False).order("sort_order", desc=False).execute()
-            services = res.data or []
-            if not services:
-                return {"message": "No bookable services are configured yet."}
-            return {"services": services}
-
-        if name == "check_appointment_availability":
-            service = find_service_by_name(project_id, args["service_name"])
-            if not service:
-                return {"error": f"Couldn't find a service called '{args['service_name']}'. Call list_appointment_services to see the exact names, or ask the customer to clarify."}
-            slots = get_available_slots(project_id, args["date"], service["id"])
-            return {"date": args["date"], "service": service["name"], "available_slots": slots}
-
-        if name == "book_appointment":
-            service = find_service_by_name(project_id, args["service_name"])
-            if not service:
-                return {"error": f"Couldn't find a service called '{args['service_name']}'. Call list_appointment_services to see the exact names, or ask the customer to clarify."}
-
-            # Paid services complete a confirm/pay-link flow that only exists
-            # on WhatsApp today. Never trust the model alone on this;
-            # re-checked here regardless of what channel-gated tool list it
-            # was offered. Free services keep working everywhere.
-            if service.get("payment_mode", "free") != "free" and channel != "whatsapp":
-                return {"error": "Booking this service requires payment, which is currently only supported on WhatsApp — direct the customer to the booking page link instead."}
-
-            # WhatsApp's own sender number is authoritative — never rely on
-            # the model to transcribe a phone number correctly when we
-            # already know it for certain from the channel itself.
-            phone = external_id if channel == "whatsapp" else args.get("customer_phone")
-            if not phone:
-                return {"error": "Still need a phone number from the customer to confirm this booking."}
-
-            customer_name = _get_known_customer_name(project_id, channel, external_id) or args.get("customer_name")
-            if not customer_name:
-                return {"error": "Still need the customer's name to confirm this booking."}
-
-            return create_appointment(
-                project_id=project_id,
-                service_id=service["id"],
-                customer_name=customer_name,
-                customer_phone=phone,
-                appointment_date=args["date"],
-                start_time=_normalize_time_str(args["time"]),
-                notes=None,
-            )
-
-        if name == "cancel_appointment":
-            phone, _refusal = _resolve_verified_phone(channel, external_id)
-            if _refusal:
-                return _refusal
-            if not phone:
-                return {"error": "Still need the customer's phone number to find their appointment."}
-
-            appts = get_upcoming_appointments(project_id, phone, limit=20)
-            if not appts:
-                return {"message": "No upcoming appointment found for this customer."}
-
-            if len(appts) == 1:
-                target = appts[0]
-            else:
-                date_arg = args.get("date")
-                if not date_arg:
-                    return {
-                        "error": "This customer has more than one upcoming appointment, and no date was given. "
-                                 "If you already stated a specific date/time to the customer in your last message, "
-                                 "retry this exact call now with that date and time — do not ask the customer "
-                                 "again. Otherwise, call check_my_appointments and ask which one they mean.",
-                        "appointments": _with_day_of_week(appts),
-                    }
-                time_arg = _normalize_time_str(args["time"]) if args.get("time") else None
-                matches = [
-                    a for a in appts
-                    if a["appointment_date"] == date_arg and (not time_arg or a["start_time"][:5] == time_arg)
-                ]
-                if not matches:
-                    return {
-                        "error": f"No upcoming appointment found matching {date_arg}" + (f" at {time_arg}" if time_arg else "") + ".",
-                        "appointments": _with_day_of_week(appts),
-                    }
-                if len(matches) > 1:
-                    return {
-                        "error": "More than one appointment matches that date, and no time was given. If you "
-                                 "already stated a specific time to the customer in your last message, retry "
-                                 "this exact call now with that time included — do not ask the customer again.",
-                        "appointments": _with_day_of_week(matches),
-                    }
-                target = matches[0]
-
-            # notify_customer=False — they're the one cancelling it right
-            # here in this conversation, a second templated WhatsApp message
-            # on top of the AI's own reply would just be noise.
-            result = cancel_appointment_fn(target["id"], notify_customer=False)
-            return {
-                "status": "cancelled",
-                "date": result["appointment_date"],
-                "day_of_week": datetime.strptime(result["appointment_date"], "%Y-%m-%d").strftime("%A"),
-                "time": result["start_time"],
-                "service": result["service_name"],
-            }
-
-        if name == "check_my_appointments":
-            phone, _refusal = _resolve_verified_phone(channel, external_id)
-            if _refusal:
-                return _refusal
-            if not phone:
-                return {"error": "Still need the customer's phone number to look up their appointments."}
-
-            appts = get_upcoming_appointments(project_id, phone)
-            if not appts:
-                return {"message": "No upcoming appointments found for this customer."}
-            return {"appointments": _with_day_of_week(appts)}
-
-        return {"error": f"Unknown tool {name}"}
-    except ValueError as e:
-        return {"error": str(e)}
-    except Exception as e:
-        sentry_sdk.capture_exception(e)
-        print(f"execute_appointment_tool error: {e}")
-        return {"error": "Something went wrong trying to do that — please try again."}
+def _booking_prompt(project_id: str, channel: str, external_id: str) -> str:
+    """When online booking is on, the AI shares the booking page link instead
+    of booking inside the chat. The page checks real free slots, takes
+    payment and syncs Google Calendar, so bookings made there are reliable."""
+    res = supabase.table("appointment_settings").select("is_enabled, booking_slug") \
+        .eq("project_id", project_id).maybe_single().execute()
+    settings = (res.data if res else None) or {}
+    if not settings.get("is_enabled"):
+        return ""
+    svc = supabase.table("appointment_services").select("name, duration_minutes") \
+        .eq("project_id", project_id).eq("is_active", True).eq("is_hidden", False) \
+        .order("sort_order", desc=False).limit(20).execute()
+    services = [s["name"] for s in (svc.data or []) if s.get("name")]
+    url = f"{FRONTEND_URL}/book/{settings.get('booking_slug') or project_id}"
+    if channel == "whatsapp" and external_id:
+        url += f"?phone={external_id}"
+    return (
+        "\n\nBooking:\n"
+        f"- This business takes bookings online at: {url}\n"
+        + (f"- Bookable services: {', '.join(services)}.\n" if services else "")
+        + "- You cannot check free slots, book, reschedule or cancel appointments in this chat. When the "
+        "customer wants to book, asks about availability, or wants to change or cancel a booking, send "
+        "them the booking link above (exact URL, unchanged) and say they can pick a time there.\n"
+        "- Never confirm a booking or promise a time slot yourself."
+    )
 
 
 def execute_shop_tool(name: str, args: dict, project_id: str, channel: str, external_id: str) -> dict:
@@ -748,7 +434,6 @@ def execute_shop_tool(name: str, args: dict, project_id: str, channel: str, exte
 def execute_event_tool(name: str, args: dict, project_id: str, channel: str, external_id: str) -> dict:
     from events import (
         get_upcoming_events_for_ai, find_event_by_title, get_registrations_for_phone,
-        cancel_registration_core,
     )
 
     try:
@@ -782,61 +467,10 @@ def execute_event_tool(name: str, args: dict, project_id: str, channel: str, ext
                 return _refusal
             if not phone:
                 return {"error": "Still need the customer's phone number to look up their registrations."}
-            regs = get_registrations_for_phone(project_id, phone, bot_registrable_only=True)
+            regs = get_registrations_for_phone(project_id, phone)
             if not regs:
                 return {"message": "No event registrations found for this customer."}
             return {"registrations": [_shape_registration_for_ai(r) for r in regs]}
-
-        if name == "cancel_event_registration":
-            phone, _refusal = _resolve_verified_phone(channel, external_id)
-            if _refusal:
-                return _refusal
-            if not phone:
-                return {"error": "Still need the customer's phone number to find their registration."}
-
-            regs = get_registrations_for_phone(project_id, phone, bot_registrable_only=True)
-            if not regs:
-                return {"message": "No event registrations found for this customer."}
-
-            if len(regs) == 1:
-                target = regs[0]
-            else:
-                title_arg = (args.get("event_title") or "").strip().lower()
-                if not title_arg:
-                    return {
-                        "error": "This customer has more than one event registration, and no event title was "
-                                 "given. If you already stated a specific event's exact title to the customer in "
-                                 "your last message, retry this exact call now with that title — do not ask the "
-                                 "customer again. Otherwise, call check_my_event_registrations and ask which one "
-                                 "they mean.",
-                        "registrations": [_shape_registration_for_ai(r) for r in regs],
-                    }
-                matches = [
-                    r for r in regs
-                    if title_arg == r["event_title"].strip().lower() or title_arg in r["event_title"].strip().lower()
-                ]
-                if not matches:
-                    return {
-                        "error": f"No registration found matching '{args.get('event_title')}'.",
-                        "registrations": [_shape_registration_for_ai(r) for r in regs],
-                    }
-                if len(matches) > 1:
-                    return {
-                        "error": "More than one registration matches that title — ask the customer to be more specific.",
-                        "registrations": [_shape_registration_for_ai(r) for r in matches],
-                    }
-                target = matches[0]
-
-            # notify_customer=False — they're the one cancelling it right
-            # here in this conversation, a second templated WhatsApp message
-            # on top of the AI's own reply would just be noise.
-            cancel_registration_core(target["registration_id"], notify_customer=False)
-            return {
-                "status": "cancelled",
-                "event_title": target["event_title"],
-                "date": target["event_date"],
-                "day_of_week": _event_day_of_week(target["event_date"]),
-            }
 
         return {"error": f"Unknown tool {name}"}
     except ValueError as e:
@@ -847,35 +481,11 @@ def execute_event_tool(name: str, args: dict, project_id: str, channel: str, ext
         return {"error": "Something went wrong trying to do that — please try again."}
 
 
-def execute_shopify_cart_tool(name: str, args: dict, project_id: str, channel: str, chat_id: str) -> dict:
-    try:
-        if name == "get_shopify_checkout_link":
-            # Belt-and-suspenders: only ever reachable when channel ==
-            # "shopify" (see run_chat's tool-list construction), but never
-            # trust that alone — re-check here too, mirroring place_order's
-            # own WhatsApp-only re-check.
-            if channel != "shopify":
-                return {"error": "Checkout links are only available on the Shopify storefront widget."}
-            from shopify_storefront import create_checkout_from_chat
-            return create_checkout_from_chat(project_id, chat_id, args["items"])
-        return {"error": f"Unknown tool {name}"}
-    except ValueError as e:
-        return {"error": str(e)}
-    except Exception as e:
-        sentry_sdk.capture_exception(e)
-        print(f"execute_shopify_cart_tool error: {e}")
-        return {"error": "Something went wrong trying to build that checkout — please try again."}
-
-
 def execute_tool(name: str, args: dict, project_id: str, channel: str, external_id: str, chat_id: str = None) -> dict:
-    if name in ("list_appointment_services", "check_appointment_availability", "book_appointment", "cancel_appointment", "check_my_appointments"):
-        return execute_appointment_tool(name, args, project_id, channel, external_id)
     if name in ("check_order_status", "browse_shop_catalog"):
         return execute_shop_tool(name, args, project_id, channel, external_id)
-    if name in ("browse_upcoming_events", "get_event_registration_link", "check_my_event_registrations", "cancel_event_registration"):
+    if name in ("browse_upcoming_events", "get_event_registration_link", "check_my_event_registrations"):
         return execute_event_tool(name, args, project_id, channel, external_id)
-    if name == "get_shopify_checkout_link":
-        return execute_shopify_cart_tool(name, args, project_id, channel, chat_id)
     return {"error": f"Unknown tool {name}"}
 
 
@@ -1090,54 +700,9 @@ def run_chat(project_id: str, chat_id: str, message: str, history: list):
         # use it too even when Appointments isn't enabled for this project.
         today_ist = (datetime.utcnow() + timedelta(hours=5, minutes=30))
 
-        appointment_settings = get_appointment_settings_if_bookable(project_id)
-        if appointment_settings:
-            active_tools += APPOINTMENT_TOOLS
-            system_prompt += (
-                "\n\nBooking:\n"
-                "- IMPORTANT: appointment/booking information (whether a slot is free, what the customer has "
-                "booked, etc.) NEVER lives in your documents — it only exists through the tools below. If a "
-                "message is about checking, booking, or cancelling an appointment, always use the matching "
-                "tool. Never respond with 'I couldn't find that in your documents' or ask generic clarifying "
-                "questions for this category — that fallback is for document questions, not this.\n"
-                "- If the customer asks to see/check their existing bookings or appointments (e.g. 'show my "
-                "bookings', 'what do I have booked'), call check_my_appointments immediately — it's read-only, "
-                "needs no confirmation, and needs no other information from the customer first on WhatsApp.\n"
-                f"- Today's date is {today_ist.strftime('%A, %Y-%m-%d')} (India time). Always resolve relative "
-                "dates like 'tomorrow', 'next Monday', or 'this weekend' into an actual YYYY-MM-DD date "
-                "yourself, based on today's date, before calling any booking tool — never pass a relative "
-                "phrase as the date.\n"
-                "- This business may offer more than one bookable service. If you don't already know which "
-                "service the customer wants, call list_appointment_services first and ask them to pick one — "
-                "never guess or default to 'the only one' without checking, and never invent a service name "
-                "that wasn't in that list. Once a service is established in the conversation, don't ask again "
-                "unless the customer changes their mind.\n"
-                "- You can check appointment availability and book one using the tools provided.\n"
-                "- Always check availability before proposing a time.\n"
-                "- If the customer confirms a time without repeating the date (e.g. just says 'book 9am'), "
-                "book it against the date from the MOST RECENT availability check or proposal in this "
-                "conversation — never an earlier date mentioned before that. If it's ambiguous which date "
-                "they mean, ask them to confirm the date explicitly rather than guessing.\n"
-                "- Confirmation is MANDATORY and always takes two separate messages, no exceptions — this "
-                "applies EVERY time, including when the customer just picks one of several times YOU offered "
-                "(e.g. after telling them a time was unavailable and listing alternatives). Picking an option "
-                "is still only the request. First you state the exact service, date, and time back to the "
-                "customer and ask them to confirm; only on their NEXT reply, if it's a clear yes, do you call "
-                "book_appointment. A message that merely names or selects a date/time (even one containing "
-                "the word 'book') is the REQUEST, not the confirmation.\n"
-                "- If a slot turns out to be unavailable, apologize briefly and offer to check another time.\n"
-                "- You can also cancel the customer's upcoming appointment using the tool provided. This needs "
-                "its OWN separate two-message confirmation, exactly like booking — state which appointment "
-                "you're about to cancel, wait for their next reply to be a clear yes, then call "
-                "cancel_appointment. If the customer has multiple upcoming appointments, you MUST pass the "
-                "exact date and time to cancel_appointment — never omit them, never guess which one they mean.\n"
-                "- Never treat a 'yes' about booking as also confirming a cancellation, or vice versa — they "
-                "are different actions and each needs its own confirmation.\n"
-                "- When the tools return appointment information, they include a 'day_of_week' field (e.g. "
-                "'Wednesday'). Always use this computed field when speaking back to the customer — do NOT "
-                "compute the day of week yourself from the date, because you will almost certainly get it wrong. "
-                "Use the tool's day_of_week value verbatim."
-            )
+        booking_block = _booking_prompt(project_id, channel, external_id)
+        if booking_block:
+            system_prompt += booking_block
 
         from shop import get_shop_settings_if_assistable
         shop_settings = get_shop_settings_if_assistable(project_id)
@@ -1207,24 +772,14 @@ def run_chat(project_id: str, chat_id: str, message: str, history: list):
                     "menu link that browse_shop_catalog returns and tell them they can pick items, choose "
                     "pickup or delivery and pay there."
                 )
-            if shop_settings.get("bot_can_order") and channel == "shopify":
-                active_tools += SHOPIFY_CART_TOOLS
+            if is_shopify_widget:
                 system_prompt += (
-                    "\n- You can also generate a real Shopify checkout link once the customer has explicitly "
-                    "confirmed the exact items and quantities — never guess or assume what they want. You "
-                    "cannot take payment yourself in this chat; after calling get_shopify_checkout_link, ALWAYS "
-                    "include the exact checkout_url it returns verbatim in your reply, since that link is how "
-                    "the customer actually pays."
-                )
-            elif is_shopify_widget:
-                system_prompt += (
-                    "\n- Checkout link generation isn't turned on for this store yet — you cannot generate one. "
-                    "If the customer wants to buy, let them know they can add items to their cart and check out "
-                    "directly on this site once it's enabled."
+                    "\n- You cannot create a cart or checkout in this chat. If the customer wants to buy, "
+                    "tell them to add the items to their cart on this site and check out there."
                 )
             else:
                 system_prompt += (
-                    "\n- These tools are read-only — you cannot place, change, or cancel an order this way. "
+                    "\n- These tools are read-only - you cannot place, change, or cancel an order this way. "
                     "If a customer wants to place a new order, point them to the shop link instead."
                 )
 
@@ -1235,7 +790,7 @@ def run_chat(project_id: str, chat_id: str, message: str, history: list):
                 "\n\nRegistrations:\n"
                 "- IMPORTANT: event/registration information (which events are open, what a customer has "
                 "registered for, etc.) NEVER lives in your documents — it only exists through the tools below. "
-                "If a message is about browsing events, getting a registration link, checking, or cancelling an "
+                "If a message is about browsing events, getting a registration link, or checking an "
                 "event registration, always use the matching tool, never the document fallback.\n"
                 f"- Today's date is {today_ist.strftime('%A, %Y-%m-%d')} (India time) — use it to judge whether "
                 "an event the customer names is still upcoming.\n"
@@ -1245,17 +800,11 @@ def run_chat(project_id: str, chat_id: str, message: str, history: list):
                 "event's own page, which can collect whatever information that specific event needs. If a "
                 "customer wants to register or sign up for an event, use get_event_registration_link and send "
                 "them that link — no confirmation needed for this, it's just a lookup.\n"
-                "- If more than one open event matches what the customer said, or the customer has "
-                "registrations for more than one event when cancelling, the tool will tell you so — ask the "
-                "customer to clarify, or if you already stated one specific event's exact title in your last "
+                "- If more than one open event matches what the customer said, the tool will tell you so — ask "
+                "the customer to clarify, or if you already stated one specific event's exact title in your last "
                 "message, retry with that exact title included, don't ask again.\n"
-                "- When the customer wants to cancel a registration, FIRST call check_my_event_registrations — "
-                "never ask them for the event title before looking. If they have exactly one, state it and ask "
-                "for a yes; only ask which one when they have several.\n"
-                "- Cancelling IS an action that needs confirmation — state which registration you're about to "
-                "cancel and get an explicit yes on THIS SPECIFIC action on the customer's NEXT reply before "
-                "calling cancel_event_registration; never reuse a 'yes' from a different action (like getting "
-                "a registration link).\n"
+                "- You cannot cancel a registration in this chat. If the customer wants to cancel, tell them "
+                "the business will help with that and to share the event name.\n"
                 "- When tool results include a 'day_of_week' field, always use it verbatim — never compute the "
                 "weekday yourself."
             )
@@ -1263,10 +812,9 @@ def run_chat(project_id: str, chat_id: str, message: str, history: list):
         if active_tools:
             system_prompt += (
                 "\n\nTool honesty — this overrides everything else:\n"
-                "- NEVER tell the customer an action succeeded (booked, cancelled, ordered) unless the tool's "
-                "result actually confirms success. If a tool call returns an error, tell the customer honestly "
-                "that it didn't work and why (in plain terms), then offer to try again — do not claim it "
-                "worked, do not make up a confirmation message or booking ID."
+                "- NEVER tell the customer something was booked, cancelled or ordered - you cannot do those "
+                "in this chat; share the right link instead. If a tool call returns an error, say plainly that "
+                "the lookup didn't work - never make up a confirmation message or booking ID."
             )
 
         intent = classify_intent(message)

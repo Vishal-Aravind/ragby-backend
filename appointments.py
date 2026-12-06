@@ -90,7 +90,6 @@ class AppointmentSettingsUpdate(BaseModel):
     currency_code: Optional[str] = Field(default=None, max_length=8)
     timezone: Optional[str] = Field(default=None, max_length=64)
     is_enabled: Optional[bool] = None
-    bot_can_book: Optional[bool] = None
     # WhatsApp alert to the owner when someone books. The phone arrives as a
     # country code and a number; an empty number clears it.
     notify_owner_booking: Optional[bool] = None

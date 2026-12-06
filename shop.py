@@ -63,7 +63,6 @@ class ShopConfigUpdate(BaseModel):
     razorpay_key_id: Optional[str] = None
     razorpay_key_secret: Optional[str] = None
     is_enabled: Optional[bool] = None
-    bot_can_assist: Optional[bool] = None
     notify_owner_whatsapp: Optional[bool] = None
     # Store settings (validated by shop_store.store_fields)
     address: Optional[str] = Field(default=None, max_length=2000)
@@ -81,7 +80,6 @@ class ShopConfigUpdate(BaseModel):
     max_delivery_km: Optional[float] = None
     min_order_value: Optional[float] = None
     prep_minutes: Optional[int] = None
-    bot_can_order: Optional[bool] = None
 
 class CatalogCreate(BaseModel):
     project_id: str
@@ -182,14 +180,13 @@ def _active_catalog_ids(project_id: str) -> list:
 
 
 # -------------------------------------------------
-# AGENTIC ACTIONS — bot-can-assist (opt-in, see shop_config.bot_can_assist)
-# Read-only: order lookup + catalog browsing only. See migration
-# 20260716100000_shop_bot_assist.sql for why ordering itself isn't included.
+# AI LOOKUPS - read-only order status + catalog browsing, on whenever a
+# shop is set up. The AI never places orders; it shares the shop link.
 # -------------------------------------------------
 def get_shop_settings_if_assistable(project_id: str):
     res = supabase.table("shop_config").select("*").eq("project_id", project_id).maybe_single().execute()
     data = res.data if res else None
-    return data if data and data.get("bot_can_assist") else None
+    return data or None
 
 
 def get_recent_orders_for_phone(project_id: str, phone: str, limit: int = 3) -> list:
@@ -259,7 +256,7 @@ def get_active_catalog_summary(project_id: str) -> list:
 _SHOP_CONFIG_SAFE_COLUMNS = (
     "project_id, store_name, store_phone, gst_percent, currency, currency_code, "
     "accent_color, delivery_types, terms_note, razorpay_key_id, is_enabled, "
-    "bot_can_assist, bot_can_order, cover_image_url, logo_url, notify_owner_whatsapp, "
+    "cover_image_url, logo_url, notify_owner_whatsapp, "
     "address, lat, lng, pincodes, hours, timezone, accepting_orders, pickup_enabled, "
     "delivery_enabled, delivery_per_km, delivery_base_fee, free_delivery_above, "
     "max_delivery_km, min_order_value, prep_minutes"
@@ -290,8 +287,6 @@ async def get_shop_config(project_id: str, user=Depends(verify_token)):
             "terms_note": "This order is not eligible for any kind of Discounts. T&C apply.",
             "razorpay_key_id": "",
             "is_enabled": False,
-            "bot_can_assist": False,
-            "bot_can_order": False,
             "cover_image_url": None,
             "logo_url": None,
             "notify_owner_whatsapp": True,
