@@ -12,6 +12,10 @@ QDRANT_URL = os.getenv("QDRANT_URL")
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
 QDRANT_COLLECTION = os.getenv("QDRANT_COLLECTION")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "https://askzavo.com")
+# Phone alerts (Web Push). Unset = alerts silently off. The public half goes
+# to Vercel as NEXT_PUBLIC_VAPID_PUBLIC_KEY.
+VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY")
+VAPID_SUBJECT = os.getenv("VAPID_SUBJECT", "mailto:noreply@askzavo.com")
 
 # Indexing worker (see jobs.py / worker_main.py). All of the GCP_* values
 # plus WORKER_URL must be set for jobs to go to Cloud Tasks; otherwise they

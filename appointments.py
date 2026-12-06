@@ -2383,6 +2383,16 @@ def notify_owner_booking(appointment: dict, event: str = "new", answers: Optiona
     appointment_new_booking_alert template does, and if that isn't added yet
     the text is still tried."""
     try:
+        from push import notify
+        titles = {"new": "📅 New booking", "request": "📅 New booking request", "rescheduled": "🔁 Booking rescheduled",
+                  "paid": "📅 New paid booking", "cancelled": "❌ Booking cancelled"}
+        who = appointment.get("customer_name") or f"+{appointment.get('customer_phone')}"
+        notify(appointment["project_id"], "appointments", titles.get(event, "📅 Booking update"),
+               f"{appointment.get('service_name') or 'Appointment'} · {appointment.get('appointment_date')} "
+               f"{str(appointment.get('start_time'))[:5]} · {who}", tag=f"appt-{appointment.get('id')}")
+    except Exception as e:
+        print(f"booking push alert failed: {e}")
+    try:
         project_id = appointment["project_id"]
         st_res = supabase.table("appointment_settings").select("notify_owner_booking, owner_phone") \
             .eq("project_id", project_id).maybe_single().execute()

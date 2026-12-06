@@ -1947,6 +1947,16 @@ def send_owner_order_alert(order: dict, store: Optional[dict], config: dict, pho
     from whatsapp import send_whatsapp_message
     from shop_store import store_view
 
+    # Phone alert first: it doesn't depend on the WhatsApp alert switch or number.
+    try:
+        from push import notify
+        cur = config.get("currency") or "₹"
+        name = one_line(order.get("customer_name") or "") or f"+{order.get('phone_number')}"
+        notify(order.get("project_id") or config.get("project_id"), "shop", header.replace("*", ""),
+               f"{cur}{float(order.get('total') or 0):.0f} from {name}", tag=f"order-{order.get('id')}")
+    except Exception as e:
+        print(f"order push alert failed: {e}")
+
     store = store or store_view(config)
     if config.get("notify_owner_whatsapp") is False:
         return

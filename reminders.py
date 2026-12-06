@@ -326,7 +326,7 @@ def _handoff(customer: dict, phone: str, project_id: str, phone_number_id: str, 
     reply, and tell the customer someone will get back to them."""
     from flows import upsert_session, send_handoff_message
     upsert_session(project_id, phone, {"mode": "human"})
-    send_handoff_message(phone, text, phone_number_id, token)
+    send_handoff_message(phone, text, phone_number_id, token, project_id=project_id)
     if chat_id:
         from chat import save_message
         save_message(chat_id, "assistant", text)
