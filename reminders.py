@@ -1,13 +1,16 @@
-"""Service & AMC reminders (the Reminders tab).
+"""Service, membership & AMC reminders (the Reminders tab).
 
-A merchant defines service plans ("RO service every 90 days", "AMC 1 year,
-2,500"), puts customers on them, and an hourly job sends WhatsApp reminders
-before a service is due and before a contract ends. The reminder buttons
-book a visit, mark the service done, pay the renewal, ask for a call, or
-stop reminders - all inside the same WhatsApp chat.
+A merchant defines plans ("RO service every 90 days", "AMC 1 year, 2,500",
+"Gym monthly, 1,500"), puts customers on them, and an hourly job sends
+WhatsApp reminders before a service is due and before a plan ends. The
+reminder buttons book a visit, mark the service done, pay the renewal (and
+optionally switch to another pack), say "Not now" (one follow-up later), ask
+for a call, or stop reminders - all inside the same WhatsApp chat. Early
+each month the owner gets a phone alert with who has to pay.
 
 Tables: service_plans, customer_plans, customer_plan_events
-(supabase/migrations/20261204120000_service_reminders.sql).
+(supabase/migrations/20261204120000_service_reminders.sql,
+20261206140000_reminder_packs_winback.sql).
 """
 import time as time_module
 from datetime import date, datetime, timedelta
@@ -34,12 +37,17 @@ MAX_PAGES = 40        # 20,000 rows: the Business plan's customer cap
 MAX_IMPORT_ROWS = 2000
 
 SERVICE_TEMPLATE = "service_due_reminder"
-RENEWAL_TEMPLATE = "amc_renewal_reminder"
+RENEWAL_TEMPLATE = "plan_renewal_reminder"      # Renew now / Not now / Call me / Stop
+OLD_RENEWAL_TEMPLATE = "amc_renewal_reminder"   # Renew now / Call me / Stop (pre "Not now")
+WINBACK_TEMPLATE = "plan_comeback"              # MARKETING: the one follow-up after "Not now"
 
 # Button payload prefixes. Every handler re-checks that the customer_plan
 # belongs to the tapping phone and project, so a forged id does nothing.
 P_BOOK, P_DONE, P_STOP, P_RENEW, P_CALL = "svc_book_", "svc_done_", "rem_stop_", "amc_renew_", "amc_call_"
-PAYLOAD_PREFIXES = (P_BOOK, P_DONE, P_STOP, P_RENEW, P_CALL)
+P_LATER = "rem_later_"
+P_PACK = "rem_pack_"   # rem_pack_<customer_plan_id>_<service_plan_id>, from the pack list
+PAYLOAD_PREFIXES = (P_BOOK, P_DONE, P_STOP, P_RENEW, P_CALL, P_LATER, P_PACK)
+MAX_SWITCH_PLANS = 9   # + the current plan = WhatsApp's 10-row list limit
 
 DEFAULT_SERVICE_OFFSETS = [7, 1, -3]
 DEFAULT_RENEWAL_OFFSETS = [30, 7, 1, -3]
@@ -56,6 +64,14 @@ def clean_offsets(raw, default: list) -> list:
     except (TypeError, ValueError):
         offs = []
     return offs or list(default)
+
+
+def renewal_offsets_for(plan: dict) -> list:
+    """A reminder "30 days before" a 1-month plan ends would fire the day
+    the member joins, so offsets as long as the plan itself are dropped."""
+    offs = clean_offsets(plan.get("renewal_offsets"), DEFAULT_RENEWAL_OFFSETS)
+    length = plan.get("contract_days")
+    return [o for o in offs if not length or o < length] or offs
 
 
 def stage_due(offsets: list, days_until: int, stage: int) -> int:
@@ -75,6 +91,37 @@ def extend_contract(end: Optional[date], today: date, contract_days: int) -> dat
     expiry starts from today, so the customer never pays for lapsed days."""
     base = end if end and end > today else today
     return base + timedelta(days=contract_days)
+
+
+def winback_due_date(today: date, contract_end: Optional[date], winback_days: Optional[int]) -> Optional[date]:
+    """The follow-up after "Not now" goes out winback_days after the plan
+    ends - never while the customer is still on a paid plan."""
+    if not winback_days:
+        return None
+    base = contract_end if contract_end and contract_end > today else today
+    return base + timedelta(days=winback_days)
+
+
+def fmt_duration(days: Optional[int]) -> str:
+    if not days:
+        return ""
+    for unit, size in (("year", 365), ("month", 30), ("week", 7)):
+        if days % size == 0:
+            n = days // size
+            return f"{n} {unit}" + ("" if n == 1 else "s")
+    return f"{days} days"
+
+
+def renewable(plan: Optional[dict]) -> bool:
+    return bool(plan and plan.get("is_active") and plan.get("contract_days")
+                and float(plan.get("renewal_price") or 0) > 0)
+
+
+def split_pack_payload(payload: str) -> tuple:
+    """rem_pack_<customer_plan_id>_<service_plan_id> -> (cp_id, plan_id).
+    UUIDs contain hyphens, never underscores."""
+    cid, _, pid = payload[len(P_PACK):].partition("_")
+    return cid[:64], pid[:64]
 
 
 def in_send_window(now: datetime) -> bool:
@@ -209,20 +256,85 @@ def _send_renewal_reminder(customer: dict, plan: dict, wa: dict) -> None:
     end = fmt_date(customer["contract_end_date"])
     price = fmt_money(plan.get("renewal_price")) or "the renewal amount"
     cid = customer["id"]
+    params = [name, label, end, price]
+    # Merchants who approved the older 3-button template before "Not now"
+    # existed keep getting reminders through it until they add the new one.
     sent = _send_appt_template(
-        RENEWAL_TEMPLATE, customer["customer_phone"], [name, label, end, price],
-        wa["phone_number_id"], wa["token"],
+        RENEWAL_TEMPLATE, customer["customer_phone"], params, wa["phone_number_id"], wa["token"],
+        button_payloads=[P_RENEW + cid, P_LATER + cid, P_CALL + cid, P_STOP + cid],
+    ) or _send_appt_template(
+        OLD_RENEWAL_TEMPLATE, customer["customer_phone"], params, wa["phone_number_id"], wa["token"],
         button_payloads=[P_RENEW + cid, P_CALL + cid, P_STOP + cid],
+    )
+    if not sent:
+        # Interactive buttons max out at 3; inside the 24-hour window the
+        # customer can simply reply to reach the team, so "Call me" goes.
+        send_whatsapp_buttons(
+            customer["customer_phone"],
+            f"Hi {name}! Your {label} plan ends on {end}. Renew for {price} to continue.",
+            [{"id": P_RENEW + cid, "title": "Renew now"},
+             {"id": P_LATER + cid, "title": "Not now"},
+             {"id": P_STOP + cid, "title": "Stop reminders"}],
+            wa["phone_number_id"], wa["token"],
+        )
+
+
+def _send_winback(customer: dict, plan: dict, wa: dict) -> None:
+    from appointments import _send_appt_template
+    from whatsapp import send_whatsapp_buttons
+    name = (customer.get("customer_name") or "there").strip() or "there"
+    label = _label(customer, plan)
+    price = fmt_money(plan.get("renewal_price")) or "the usual price"
+    cid = customer["id"]
+    sent = _send_appt_template(
+        WINBACK_TEMPLATE, customer["customer_phone"], [name, label, price],
+        wa["phone_number_id"], wa["token"],
+        button_payloads=[P_RENEW + cid, P_STOP + cid],
     )
     if not sent:
         send_whatsapp_buttons(
             customer["customer_phone"],
-            f"Hi {name}! Your {label} plan ends on {end}. Renew for {price} to stay covered.",
+            f"Hi {name}! We'd love to have you back. Restart your {label} plan for {price} anytime - tap below.",
             [{"id": P_RENEW + cid, "title": "Renew now"},
-             {"id": P_CALL + cid, "title": "Call me"},
-             {"id": P_STOP + cid, "title": "Stop reminders"}],
+             {"id": P_STOP + cid, "title": "Stop messages"}],
             wa["phone_number_id"], wa["token"],
         )
+
+
+def month_bounds(today: date) -> tuple:
+    start = today.replace(day=1)
+    nxt = (start + timedelta(days=32)).replace(day=1)
+    return start, nxt - timedelta(days=1)
+
+
+def _month_due(project_id: str, today: date) -> tuple:
+    """Customers whose plan ends this calendar month and haven't renewed
+    (a renewal moves the end date out of the month), and the amount due."""
+    start, end = month_bounds(today)
+    rows = supabase.table("customer_plans").select("*").eq("project_id", project_id) \
+        .neq("status", "cancelled").gte("contract_end_date", start.isoformat()) \
+        .lte("contract_end_date", end.isoformat()).order("contract_end_date").limit(5000).execute().data or []
+    prices = {p["id"]: float(p.get("renewal_price") or 0) for p in
+              (supabase.table("service_plans").select("id, renewal_price")
+               .eq("project_id", project_id).execute().data or [])}
+    return rows, round(sum(prices.get(r["plan_id"], 0) for r in rows), 2)
+
+
+def _send_monthly_digest(project_id: str, today: date) -> None:
+    month = today.strftime("%Y-%m")
+    # Claim the month first so overlapping runs alert once.
+    claim = supabase.table("projects").update({"reminder_digest_month": month}).eq("id", project_id) \
+        .or_(f"reminder_digest_month.is.null,reminder_digest_month.neq.{month}").execute()
+    if not claim.data:
+        return
+    rows, amount = _month_due(project_id, today)
+    if not rows:
+        return
+    from push import notify
+    n = len(rows)
+    notify(project_id, "reminders", f"💰 {n} renewal{'' if n == 1 else 's'} due this month",
+           (f"{fmt_money(amount)} to collect. " if amount else "") + "Tap to see who has to pay.",
+           path=f"/dashboard/{project_id}/reminders?view=month", tag=f"digest-{month}")
 
 
 def run_service_reminders() -> None:
@@ -283,7 +395,7 @@ def run_service_reminders() -> None:
                 # --- contract renewal ---
                 ced = _as_date(c.get("contract_end_date"))
                 if ced:
-                    offs = clean_offsets(plan.get("renewal_offsets"), DEFAULT_RENEWAL_OFFSETS)
+                    offs = renewal_offsets_for(plan)
                     stage = c.get("renewal_stage") or 0
                     days_until = (ced - local_today).days
                     new = stage_due(offs, days_until, stage)
@@ -302,6 +414,46 @@ def run_service_reminders() -> None:
                         _log(c, "expired", {"end": ced.isoformat()})
             except Exception as e:
                 print(f"Service reminder error for {c.get('id')}: {e}")
+                failed += 1
+
+        # --- the one follow-up after "Not now" ---
+        winbacks = supabase.table("customer_plans").select("*") \
+            .lte("winback_due", (today + timedelta(days=1)).isoformat()) \
+            .is_("winback_sent_at", "null").eq("opted_out", False).neq("status", "cancelled") \
+            .order("winback_due").limit(MAX_PER_RUN).execute().data or []
+        for c in winbacks:
+            try:
+                pid = c["project_id"]
+                if pid not in now_cache:
+                    now_cache[pid] = _project_now(pid)
+                now = now_cache[pid]
+                if not in_send_window(now) or _as_date(c["winback_due"]) > now.date():
+                    continue
+                if pid not in wa_cache:
+                    wa_cache[pid] = _wa_for(pid)
+                if c["plan_id"] not in plans:
+                    plans[c["plan_id"]] = _get_plan(c["plan_id"])
+                plan = plans[c["plan_id"]]
+                if not wa_cache[pid] or not plan:
+                    continue
+                claim = supabase.table("customer_plans").update({"winback_sent_at": datetime.utcnow().isoformat()}) \
+                    .eq("id", c["id"]).is_("winback_sent_at", "null").execute()
+                if claim.data:
+                    _send_winback(c, plan, wa_cache[pid])
+                    _log(c, "winback_sent")
+                    sent += 1
+            except Exception as e:
+                print(f"Win-back error for {c.get('id')}: {e}")
+                failed += 1
+
+        # --- owner: who has to pay this month (first days of the month) ---
+        for pid in {c["project_id"] for c in rows}:
+            try:
+                now = now_cache.get(pid) or _project_now(pid)
+                if now.day <= 3 and in_send_window(now):
+                    _send_monthly_digest(pid, now.date())
+            except Exception as e:
+                print(f"Monthly digest error for {pid}: {e}")
                 failed += 1
 
         if failed:
@@ -333,12 +485,56 @@ def _handoff(customer: dict, phone: str, project_id: str, phone_number_id: str, 
     _log(customer, "handoff", {"reason": reason})
 
 
+def renewal_options(plan: dict) -> list:
+    """Packs the customer may renew into: their own plan first, then the
+    plans the merchant allowed switching to. Only renewable ones (active,
+    with a length and a price) - anything else can't produce a payment link."""
+    if not plan:
+        return []
+    options = [plan] if renewable(plan) else []
+    ids = [i for i in (plan.get("switch_plan_ids") or []) if i != plan.get("id")][:MAX_SWITCH_PLANS]
+    if ids:
+        others = supabase.table("service_plans").select("*").in_("id", ids) \
+            .eq("project_id", plan["project_id"]).execute().data or []
+        by_id = {p["id"]: p for p in others}
+        options += [by_id[i] for i in ids if renewable(by_id.get(i))]
+    return options
+
+
+def _decline(customer: dict, plan: dict, phone: str, phone_number_id: str, token: str) -> None:
+    """"Not now": no more renewal nudges this cycle, a kind reply, and one
+    follow-up later if the plan has one. Unlike Stop, the customer can still
+    hear from the business."""
+    from whatsapp import send_whatsapp_message
+    today = _project_now(customer["project_id"]).date()
+    due = winback_due_date(today, _as_date(customer.get("contract_end_date")), plan.get("winback_days"))
+    offs = renewal_offsets_for(plan)
+    supabase.table("customer_plans").update({
+        "declined_at": datetime.utcnow().isoformat(),
+        "renewal_stage": max(customer.get("renewal_stage") or 0, len(offs)),
+        "winback_due": due.isoformat() if due else None,
+        "winback_sent_at": None,
+        "updated_at": datetime.utcnow().isoformat(),
+    }).eq("id", customer["id"]).execute()
+    _log(customer, "declined", {"follow_up_on": due.isoformat() if due else None})
+    name = (customer.get("customer_name") or "").strip()
+    text = (plan.get("sorry_message") or "").strip() or (
+        f"No problem{', ' + name if name else ''}! We'll miss you 🙏 "
+        "Whenever you're ready, just message us here.")
+    send_whatsapp_message(phone, text[:1000], phone_number_id, token)
+
+
 def handle_tap(payload: str, phone: str, project_id: str, phone_number_id: str, token: str,
                chat_id: Optional[str] = None) -> None:
     from whatsapp import send_whatsapp_message, send_whatsapp_cta_url
 
     prefix = next(p for p in PAYLOAD_PREFIXES if payload.startswith(p))
-    customer = _get_customer(payload[len(prefix):][:64])
+    picked_plan_id = None
+    if prefix == P_PACK:
+        cid, picked_plan_id = split_pack_payload(payload)
+    else:
+        cid = payload[len(prefix):][:64]
+    customer = _get_customer(cid)
     # Same rule as cancel_appt_: the tapping phone must own this row.
     if not customer or customer["project_id"] != project_id or customer["customer_phone"] != phone:
         send_whatsapp_message(phone, "Sorry, that reminder is no longer valid.", phone_number_id, token)
@@ -374,12 +570,36 @@ def handle_tap(payload: str, phone: str, project_id: str, phone_number_id: str, 
                  "Thanks! Our team will message you shortly to fix a time for your service visit.")
         return
 
-    if prefix == P_RENEW:
-        link = create_renewal_link(customer, plan)
+    if prefix == P_LATER:
+        _decline(customer, plan, phone, phone_number_id, token)
+        return
+
+    if prefix in (P_RENEW, P_PACK):
+        options = renewal_options(plan)
+        if prefix == P_PACK:
+            chosen = next((p for p in options if p["id"] == picked_plan_id), None)
+        elif len(options) > 1:
+            from whatsapp import send_whatsapp_list
+            send_whatsapp_list(
+                phone, "Which plan would you like? 👇", "Choose plan",
+                [{"rows": [{"id": f"{P_PACK}{customer['id']}_{p['id']}", "title": p["name"][:24],
+                            "description": f"{fmt_money(p['renewal_price'])} · {fmt_duration(p['contract_days'])}"
+                                           + (" (current)" if p["id"] == plan.get("id") else "")}
+                           for p in options]}],
+                phone_number_id, token,
+            )
+            _log(customer, "packs_offered", {"count": len(options)})
+            return
+        else:
+            chosen = options[0] if options else None
+        link = create_renewal_link(customer, chosen) if chosen else None
         if link:
-            send_whatsapp_cta_url(phone, f"Renew your {_label(customer, plan)} plan for "
-                                         f"{fmt_money(plan.get('renewal_price'))}. Tap below to pay securely.",
-                                  "Renew now", link, phone_number_id, token)
+            switching = chosen["id"] != plan.get("id")
+            what = chosen["name"] if switching else f"{_label(customer, plan)} plan"
+            send_whatsapp_cta_url(phone, f"{'Switch to' if switching else 'Renew your'} {what} for "
+                                         f"{fmt_money(chosen.get('renewal_price'))}"
+                                         f" ({fmt_duration(chosen.get('contract_days'))}). Tap below to pay securely.",
+                                  "Pay now", link, phone_number_id, token)
             return
         _handoff(customer, phone, project_id, phone_number_id, token, chat_id, "renew",
                  "Thanks! Our team will message you shortly to complete your renewal.")
@@ -415,10 +635,11 @@ def create_renewal_link(customer: dict, plan: dict) -> Optional[str]:
     price = plan.get("renewal_price") or 0
     if price <= 0 or not plan.get("contract_days"):
         return None
+    switching = plan.get("id") != customer.get("plan_id")
     payload = {
         "amount": int(round(float(price) * 100)),
         "currency": "INR",
-        "description": f"{_label(customer, plan)} renewal",
+        "description": f"{plan.get('name') if switching else _label(customer, plan)} renewal"[:200],
         "customer": {"contact": f"+{customer['customer_phone']}"},
         "notify": {"sms": False, "email": False},
         "reminder_enable": False,
@@ -438,8 +659,9 @@ def create_renewal_link(customer: dict, plan: dict) -> Optional[str]:
     link = res.json()
     supabase.table("customer_plans").update({
         "renewal_payment_id": link["id"], "renewal_payment_status": "link_sent",
+        "renewal_plan_id": plan.get("id"),
     }).eq("id", customer["id"]).execute()
-    _log(customer, "renewal_link_sent", {"amount": float(price)})
+    _log(customer, "renewal_link_sent", {"amount": float(price), "plan": plan.get("name")})
     return link["short_url"]
 
 
@@ -447,22 +669,39 @@ def handle_renewal_paid(customer: dict, paid_paise: int) -> None:
     """Called from shop.razorpay_webhook after the signature and dedup checks."""
     from whatsapp import send_whatsapp_message
     plan = _get_plan(customer["plan_id"]) or {}
+    # The link may be for a different pack the customer picked (Monthly ->
+    # 6 months): they move onto it and the next reminder follows its length.
+    picked = customer.get("renewal_plan_id")
+    if picked and picked != customer["plan_id"]:
+        new_plan = _get_plan(picked)
+        if new_plan and new_plan["project_id"] == customer["project_id"]:
+            plan = new_plan
+    switched = plan.get("id") and plan["id"] != customer["plan_id"]
     today = _project_now(customer["project_id"]).date()
     new_end = extend_contract(_as_date(customer.get("contract_end_date")), today,
                               plan.get("contract_days") or 365)
-    supabase.table("customer_plans").update({
+    update = {
         "contract_end_date": new_end.isoformat(),
         "renewal_stage": 0,
         "status": "active",
         "renewal_payment_status": "paid",
+        "renewal_plan_id": None,
+        "declined_at": None,
+        "winback_due": None,
+        "winback_sent_at": None,
         "updated_at": datetime.utcnow().isoformat(),
-    }).eq("id", customer["id"]).execute()
-    _log(customer, "renewed", {"amount": round(paid_paise / 100, 2), "until": new_end.isoformat()})
+    }
+    if switched:
+        update["plan_id"] = plan["id"]
+    supabase.table("customer_plans").update(update).eq("id", customer["id"]).execute()
+    _log(customer, "renewed", {"amount": round(paid_paise / 100, 2), "until": new_end.isoformat(),
+                               **({"plan": plan.get("name")} if switched else {})})
+    label = plan.get("name") if switched else _label(customer, plan)
     wa = _wa_for(customer["project_id"])
     if wa:
         try:
             send_whatsapp_message(customer["customer_phone"],
-                                  f"Payment received ✅ Your {_label(customer, plan)} plan is renewed "
+                                  f"Payment received ✅ Your {label} plan is active "
                                   f"till {fmt_date(new_end)}. Thank you!",
                                   wa["phone_number_id"], wa["token"])
         except Exception as e:
@@ -504,6 +743,9 @@ class PlanIn(BaseModel):
     appointment_service_id: Optional[str] = Field(default=None, max_length=64)
     service_offsets: Optional[List[int]] = None
     renewal_offsets: Optional[List[int]] = None
+    switch_plan_ids: List[str] = Field(default_factory=list, max_length=MAX_SWITCH_PLANS)
+    winback_days: Optional[int] = Field(default=None, ge=1, le=730)
+    sorry_message: Optional[str] = Field(default=None, max_length=500)
     is_active: bool = True
 
 
@@ -539,9 +781,15 @@ def _parse_date(value, field: str) -> Optional[date]:
         raise HTTPException(status_code=400, detail=f"{field} must be a date like 2026-12-31.")
 
 
-def _plan_payload(body: PlanIn) -> dict:
+def _plan_payload(body: PlanIn, plan_id: Optional[str] = None) -> dict:
     if not body.service_interval_days and not body.contract_days:
-        raise HTTPException(status_code=400, detail="Set a service interval, a contract length, or both.")
+        raise HTTPException(status_code=400, detail="Set a service interval, a plan length, or both.")
+    switch_ids = list(dict.fromkeys(i for i in body.switch_plan_ids if i and i != plan_id))
+    if switch_ids:
+        found = supabase.table("service_plans").select("id").eq("project_id", body.project_id) \
+            .in_("id", switch_ids).execute().data or []
+        if len(found) != len(switch_ids):
+            raise HTTPException(status_code=400, detail="One of the plans to switch to isn't in this project.")
     if body.appointment_service_id:
         svc = supabase.table("appointment_services").select("project_id") \
             .eq("id", body.appointment_service_id).maybe_single().execute()
@@ -556,6 +804,9 @@ def _plan_payload(body: PlanIn) -> dict:
         "appointment_service_id": body.appointment_service_id or None,
         "service_offsets": clean_offsets(body.service_offsets, DEFAULT_SERVICE_OFFSETS),
         "renewal_offsets": clean_offsets(body.renewal_offsets, DEFAULT_RENEWAL_OFFSETS),
+        "switch_plan_ids": switch_ids if body.contract_days else [],
+        "winback_days": body.winback_days if body.contract_days else None,
+        "sorry_message": (body.sorry_message or "").strip() or None,
         "is_active": body.is_active,
     }
 
@@ -593,7 +844,7 @@ def create_plan(body: PlanIn, user=Depends(verify_token)):
 def update_plan(plan_id: str, body: PlanIn, user=Depends(verify_token)):
     require_project_access(user.id, body.project_id, tab="reminders", min_role="admin")
     _plan_for_project(plan_id, body.project_id)
-    res = supabase.table("service_plans").update(_plan_payload(body)).eq("id", plan_id).execute()
+    res = supabase.table("service_plans").update(_plan_payload(body, plan_id)).eq("id", plan_id).execute()
     return res.data[0] if res.data else {}
 
 
@@ -614,6 +865,8 @@ def delete_plan(plan_id: str, project_id: str, user=Depends(verify_token)):
 def list_customers(project_id: str, view: str = "all", user=Depends(verify_token)):
     require_project_access(user.id, project_id, tab="reminders")
     today = _project_now(project_id).date()
+    if view == "month":
+        return _month_due(project_id, today)[0]
     q = supabase.table("customer_plans").select("*").eq("project_id", project_id)
     if view == "due":
         q = q.eq("status", "active").gte("next_service_date", today.isoformat()) \
@@ -660,7 +913,7 @@ def create_customer(body: CustomerIn, user=Depends(verify_token)):
         plan, body.project_id, body.customer_name, phone, body.item_note,
         _parse_date(body.start_date, "Start date"), _parse_date(body.last_service_date, "Last service date"),
         _parse_date(body.next_service_date, "Next service date"),
-        _parse_date(body.contract_end_date, "Contract end date"), body.notes,
+        _parse_date(body.contract_end_date, "Plan end date"), body.notes,
     )
     res = supabase.table("customer_plans").insert(row).execute()
     return res.data[0]
@@ -690,9 +943,10 @@ def update_customer(customer_id: str, body: CustomerIn, user=Depends(verify_toke
     nxt = _parse_date(body.next_service_date, "Next service date")
     if nxt and nxt.isoformat() != (c.get("next_service_date") or "")[:10]:
         update.update({"next_service_date": nxt.isoformat(), "service_stage": 0})
-    end = _parse_date(body.contract_end_date, "Contract end date")
+    end = _parse_date(body.contract_end_date, "Plan end date")
     if end and end.isoformat() != (c.get("contract_end_date") or "")[:10]:
-        update.update({"contract_end_date": end.isoformat(), "renewal_stage": 0, "status": "active"})
+        update.update({"contract_end_date": end.isoformat(), "renewal_stage": 0, "status": "active",
+                       "declined_at": None, "winback_due": None, "winback_sent_at": None})
     res = supabase.table("customer_plans").update(update).eq("id", customer_id).execute()
     return res.data[0] if res.data else {}
 
@@ -777,7 +1031,7 @@ def send_now(customer_id: str, body: ProjectBody, user=Depends(verify_token)):
         _send_service_reminder(c, plan, wa)
         kind = "service"
     else:
-        raise HTTPException(status_code=400, detail="This customer has no service date or contract end date.")
+        raise HTTPException(status_code=400, detail="This customer has no service date or plan end date.")
     _log(c, "reminder_sent", {"type": kind, "manual": True})
     return {"status": "sent", "type": kind}
 
@@ -802,7 +1056,10 @@ def summary(project_id: str, user=Depends(verify_token)):
     month_start = today.replace(day=1).isoformat()
     renewed = supabase.table("customer_plan_events").select("detail").eq("project_id", project_id) \
         .eq("kind", "renewed").gte("created_at", month_start).limit(5000).execute().data or []
+    due_rows, due_amount = _month_due(project_id, today)
     return {
+        "due_this_month": len(due_rows),
+        "due_amount_this_month": due_amount,
         "due_this_week": count(base().eq("status", "active").gte("next_service_date", t)
                                .lte("next_service_date", (today + timedelta(days=7)).isoformat())),
         "overdue": count(base().eq("status", "active").lt("next_service_date", t)),

@@ -156,7 +156,7 @@ def run_appointment_reminders():
 
 
 def run_service_reminders():
-    """Runs every hour - Service & AMC reminders (Reminders tab)."""
+    """Runs every hour - Service, membership & AMC reminders (Reminders tab)."""
     from datetime import datetime, timezone
     started_at = datetime.now(timezone.utc)
     try:
