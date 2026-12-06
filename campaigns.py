@@ -58,7 +58,7 @@ def _fetch_approved_templates(waba_id: str, token: str) -> list:
     res = http.get(
         f"https://graph.facebook.com/v25.0/{waba_id}/message_templates",
         params={
-            "fields": "name,status,components,language",
+            "fields": "name,status,category,components,language",
             "limit": 100,
             "access_token": token,
         },
