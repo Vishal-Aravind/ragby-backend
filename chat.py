@@ -196,6 +196,10 @@ SYSTEM_PROMPT = (
     "- Context chunks labeled [Source: document] contain policies, procedures, or explanatory content.\n"
     "- Always prefer the source that best matches the question type.\n\n"
 
+    "Language:\n"
+    "- Reply in the language given under 'Reply language' at the end of these instructions.\n"
+    "- Keep product names, prices, dates and links exactly as they appear in the context.\n\n"
+
     "Style:\n"
     "- Simple question → short answer\n"
     "- Complex question → structured answer, no heavy formatting, medium length\n"
@@ -565,6 +569,48 @@ def run_completion(messages: list, tools: list, project_id: str, channel: str, e
 # -------------------------------------------------
 # INTENT DETECTION
 # -------------------------------------------------
+# Customers often type Tamil or Hindi in English letters. gpt-4o-mini guesses
+# the reply language badly from a prompt rule alone (it answered English
+# questions in Tamil script), so the language is decided here and stated.
+_TANGLISH_WORDS = {
+    "enna", "ennaa", "evlo", "evvalavu", "evalavu", "iruka", "irukka", "irukku", "iruku", "irukkaa",
+    "venum", "venuma", "venam", "eppo", "eppadi", "epdi", "panna", "pannunga", "pannalama", "sollunga",
+    "solla", "sollu", "inga", "anga", "enga", "unga", "ungal", "naan", "illa", "illaya", "illai", "aama",
+    "seri", "kudunga", "kudu", "vaanga", "varuma", "varum", "mudiyuma", "kedaikuma", "kidaikuma", "undaa",
+    "unda", "ah", "dhaan", "thaan", "nga", "ponga", "paarunga", "romba", "konjam",
+}
+_HINGLISH_WORDS = {
+    "kya", "hai", "hain", "kitna", "kitne", "kitni", "chahiye", "karte", "karo", "karna", "kab", "kahan",
+    "kaise", "kaisa", "nahi", "nahin", "haan", "mujhe", "aap", "aapka", "hum", "tum", "mein", "milega",
+    "milegi", "wala", "wali", "bhai", "accha", "achha", "theek", "batao", "bataiye", "kar", "ke", "ki",
+    "ka", "ho", "hoga", "se", "tak", "kyun", "abhi", "kal", "aaj", "bhi", "dena", "do", "lena",
+}
+
+_HINGLISH_STRONG = {"kya", "hai", "hain", "kitna", "kitne", "kitni", "chahiye", "nahi", "nahin", "haan",
+                    "batao", "bataiye", "milega", "milegi", "kahan", "kaise", "mujhe"}
+
+
+def reply_language(message: str) -> str:
+    text = message or ""
+    tamil = sum(1 for ch in text if "஀" <= ch <= "௿")
+    deva = sum(1 for ch in text if "ऀ" <= ch <= "ॿ")
+    if tamil or deva:
+        return "Tamil, in Tamil script" if tamil >= deva else "Hindi, in Devanagari script"
+    words = re.findall(r"[a-z]+", text.lower())
+    ta = sum(1 for w in words if w in _TANGLISH_WORDS)
+    hi = sum(1 for w in words if w in _HINGLISH_WORDS)
+    # "do", "se", "ho", "ka" are also English words or fillers, so one of
+    # those alone isn't enough for Hinglish; one unmistakable word is.
+    strong_hi = any(w in _HINGLISH_STRONG for w in words)
+    if ta and ta >= hi:
+        return ("Tanglish - Tamil words written in English letters, casual, like the customer wrote. "
+                "Never use Tamil script and never Hindi words")
+    if hi >= 2 or strong_hi:
+        return ("Hinglish - Hindi words written in English letters, casual, like the customer wrote. "
+                "Never use Devanagari script and never Tamil words")
+    return "English"
+
+
 def classify_intent(message: str) -> str:
     msg = message.lower().strip()
     words = msg.split()
@@ -816,6 +862,8 @@ def run_chat(project_id: str, chat_id: str, message: str, history: list):
                 "in this chat; share the right link instead. If a tool call returns an error, say plainly that "
                 "the lookup didn't work - never make up a confirmation message or booking ID."
             )
+
+        system_prompt += f"\n\nReply language: {reply_language(message)}."
 
         intent = classify_intent(message)
 
