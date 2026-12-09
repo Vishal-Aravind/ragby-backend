@@ -421,14 +421,15 @@ TEMPLATE_LIBRARY = [
 # -------------------------------------------------
 # Reminders tab templates
 # -------------------------------------------------
-# The "Not now" and "Stop" buttons are switched on per plan by the merchant,
-# but an approved template's buttons are fixed - so every combination is its
-# own template. reminders.py picks one per plan with reminder_template(); the
-# Reminders tab adds exactly the ones a merchant needs, so they're hidden
-# from the general library. amc_renewal_reminder / service_due_reminder keep
-# their original names and text: merchants approved them before the switches.
+# The "Not now" and "Stop" buttons are switched on once per business
+# (Reminders tab settings), but an approved template's buttons are fixed - so
+# every combination is its own template. reminders.py picks one with
+# reminder_template(); the Reminders tab adds exactly the ones a merchant
+# needs, so they're hidden from the general library. Renewal templates are
+# named plan_renew_* since the "Call me" -> "Call us" change: an approved
+# template can't be edited, only replaced under a new name.
 REMINDER_BUTTON_LABELS = {"book": "Book visit", "done": "Already done", "stop": "Stop reminders",
-                          "renew": "Renew now", "later": "Not now", "call": "Call me"}
+                          "renew": "Renew now", "later": "Not now", "call": "Call us"}
 _SERVICE_BODY = "Hi {{1}}! Your {{2}} service is due on {{3}}. Tap below to book a visit."
 _RENEWAL_BODY = "Hi {{1}}! Your {{2}} plan ends on {{3}}. Renew for {{4}} to continue."
 _COMEBACK_BODY = "Hi {{1}}! We'd love to have you back. Restart your {{2}} plan for {{3}} anytime - tap below."
@@ -440,11 +441,10 @@ _SERVICE_EX, _RENEWAL_EX, _COMEBACK_EX = (["Asha", "Kent RO", "14 Jan 2027"],
 REMINDER_TEMPLATE_SPECS = {
     ("service", False, True): ("service_due_reminder", "Service Due Reminder", "UTILITY", _SERVICE_BODY, _SERVICE_EX, ["book", "done", "stop"]),
     ("service", False, False): ("service_due_basic", "Service Due Reminder (no Stop)", "UTILITY", _SERVICE_BODY, _SERVICE_EX, ["book", "done"]),
-    ("renewal", False, True): ("amc_renewal_reminder", "Plan Renewal Reminder", "UTILITY",
-                               "Hi {{1}}! Your {{2}} plan ends on {{3}}. Renew for {{4}} to stay covered.", _RENEWAL_EX, ["renew", "call", "stop"]),
-    ("renewal", False, False): ("plan_renewal_basic", "Plan Renewal Reminder (no Stop)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "call"]),
-    ("renewal", True, False): ("plan_renewal_notnow", "Plan Renewal Reminder (Not now)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "later", "call"]),
-    ("renewal", True, True): ("plan_renewal_reminder", "Plan Renewal Reminder (Not now + Stop)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "later", "call", "stop"]),
+    ("renewal", False, False): ("plan_renew_basic", "Plan Renewal Reminder", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "call"]),
+    ("renewal", False, True): ("plan_renew_stop", "Plan Renewal Reminder (Stop)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "call", "stop"]),
+    ("renewal", True, False): ("plan_renew_notnow", "Plan Renewal Reminder (Not now)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "later", "call"]),
+    ("renewal", True, True): ("plan_renew_full", "Plan Renewal Reminder (Not now + Stop)", "UTILITY", _RENEWAL_BODY, _RENEWAL_EX, ["renew", "later", "call", "stop"]),
     ("comeback", False, True): ("plan_comeback", "Plan Come-back Follow-up", "MARKETING", _COMEBACK_BODY, _COMEBACK_EX, ["renew", "stop"]),
     ("comeback", False, False): ("plan_comeback_basic", "Plan Come-back Follow-up (no Stop)", "MARKETING", _COMEBACK_BODY, _COMEBACK_EX, ["renew"]),
 }

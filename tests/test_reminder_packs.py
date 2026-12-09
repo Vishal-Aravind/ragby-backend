@@ -67,24 +67,27 @@ if __name__ == "__main__":
 class TemplateVariantTests(unittest.TestCase):
     def test_variants_follow_switches(self):
         from template_library import reminder_template
-        self.assertEqual(reminder_template("renewal", False, False), ("plan_renewal_basic", ["renew", "call"]))
+        self.assertEqual(reminder_template("renewal", False, False), ("plan_renew_basic", ["renew", "call"]))
         self.assertEqual(reminder_template("renewal", True, False)[1], ["renew", "later", "call"])
-        self.assertEqual(reminder_template("renewal", False, True)[0], "amc_renewal_reminder")
+        self.assertEqual(reminder_template("renewal", False, True)[0], "plan_renew_stop")
         self.assertEqual(reminder_template("service", True, True)[0], "service_due_reminder")
         self.assertEqual(reminder_template("comeback", True, False), ("plan_comeback_basic", ["renew"]))
 
     def test_variants_hidden_from_library_but_addable(self):
         import template_library as tl
         names = {t["name"] for t in tl.TEMPLATE_LIBRARY if t.get("hidden")}
-        self.assertIn("plan_renewal_notnow", names)
+        self.assertIn("plan_renew_notnow", names)
+        notnow = next(t for t in tl.TEMPLATE_LIBRARY if t["name"] == "plan_renew_notnow")
+        self.assertIn("Call us", [b["text"] for b in notnow["components"][1]["buttons"]])
         visible = {t["name"] for t in tl.TEMPLATE_LIBRARY if not t.get("hidden")}
         self.assertFalse(names & visible)
 
     def test_fallback_drops_call_me_to_fit_three_buttons(self):
         sent = {}
-        plan = {"show_not_now": True, "show_stop": True}
-        with mock.patch("appointments._send_appt_template", return_value=False), \
+        settings = {"not_now": True, "stop": True, "sorry_message": ""}
+        with mock.patch.object(r, "reminder_settings", return_value=settings), \
+             mock.patch("appointments._send_appt_template", return_value=False), \
              mock.patch("whatsapp.send_whatsapp_buttons", side_effect=lambda to, body, buttons, *a: sent.update(b=buttons)):
-            r._send_reminder("renewal", {"id": "c1", "customer_phone": "91"}, plan,
+            r._send_reminder("renewal", {"id": "c1", "customer_phone": "91", "project_id": "p"}, {},
                              {"phone_number_id": "x", "token": "t"}, ["a", "b", "c", "d"], "text")
         self.assertEqual([b["id"] for b in sent["b"]], ["amc_renew_c1", "rem_later_c1", "rem_stop_c1"])

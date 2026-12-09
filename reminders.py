@@ -224,14 +224,35 @@ def _label(customer: dict, plan: dict) -> str:
 _PREFIX_FOR = {"book": P_BOOK, "done": P_DONE, "stop": P_STOP, "renew": P_RENEW, "later": P_LATER, "call": P_CALL}
 
 
+_SETTINGS_TTL = 60
+_settings_cache: dict = {}
+
+
+def reminder_settings(project_id: str) -> dict:
+    """The business-wide reminder buttons ("Not now", "Stop") and the reply
+    to "Not now" (projects.reminders_*). Cached briefly: the hourly job asks
+    once per customer."""
+    hit = _settings_cache.get(project_id)
+    if hit and time_module.time() - hit[0] < _SETTINGS_TTL:
+        return hit[1]
+    res = supabase.table("projects").select("reminders_not_now, reminders_stop, reminders_sorry_message") \
+        .eq("id", project_id).maybe_single().execute()
+    data = (res.data if res else None) or {}
+    settings = {"not_now": bool(data.get("reminders_not_now")), "stop": bool(data.get("reminders_stop")),
+                "sorry_message": data.get("reminders_sorry_message") or ""}
+    _settings_cache[project_id] = (time_module.time(), settings)
+    return settings
+
+
 def _send_reminder(kind: str, customer: dict, plan: dict, wa: dict, params: list, fallback_text: str) -> None:
-    """Template with the buttons this plan switched on ("Not now", "Stop");
+    """Template with the buttons the business switched on ("Not now", "Stop");
     without an approved template, the same buttons as an interactive message,
     which only arrives inside WhatsApp's 24-hour window."""
     from appointments import _send_appt_template
     from template_library import reminder_template, REMINDER_BUTTON_LABELS
     from whatsapp import send_whatsapp_buttons
-    name, keys = reminder_template(kind, plan.get("show_not_now"), plan.get("show_stop"))
+    settings = reminder_settings(customer["project_id"])
+    name, keys = reminder_template(kind, settings["not_now"], settings["stop"])
     cid = customer["id"]
     if _send_appt_template(name, customer["customer_phone"], params, wa["phone_number_id"], wa["token"],
                            button_payloads=[_PREFIX_FOR[k] + cid for k in keys]):
@@ -498,7 +519,7 @@ def _decline(customer: dict, plan: dict, phone: str, phone_number_id: str, token
     }).eq("id", customer["id"]).execute()
     _log(customer, "declined", {"follow_up_on": due.isoformat() if due else None})
     name = (customer.get("customer_name") or "").strip()
-    text = (plan.get("sorry_message") or "").strip() or (
+    text = reminder_settings(customer["project_id"])["sorry_message"].strip() or (
         f"No problem{', ' + name if name else ''}! We'll miss you 🙏 "
         "Whenever you're ready, just message us here.")
     send_whatsapp_message(phone, text[:1000], phone_number_id, token)
@@ -725,10 +746,14 @@ class PlanIn(BaseModel):
     renewal_offsets: Optional[List[int]] = None
     switch_plan_ids: List[str] = Field(default_factory=list, max_length=MAX_SWITCH_PLANS)
     winback_days: Optional[int] = Field(default=None, ge=1, le=730)
-    sorry_message: Optional[str] = Field(default=None, max_length=500)
-    show_not_now: bool = False
-    show_stop: bool = False
     is_active: bool = True
+
+
+class SettingsIn(BaseModel):
+    project_id: str = Field(max_length=64)
+    not_now: bool = False
+    stop: bool = False
+    sorry_message: Optional[str] = Field(default=None, max_length=500)
 
 
 class CustomerIn(BaseModel):
@@ -788,9 +813,6 @@ def _plan_payload(body: PlanIn, plan_id: Optional[str] = None) -> dict:
         "renewal_offsets": clean_offsets(body.renewal_offsets, DEFAULT_RENEWAL_OFFSETS),
         "switch_plan_ids": switch_ids if body.contract_days else [],
         "winback_days": body.winback_days if body.contract_days else None,
-        "sorry_message": (body.sorry_message or "").strip() or None,
-        "show_not_now": body.show_not_now and bool(body.contract_days),
-        "show_stop": body.show_stop,
         "is_active": body.is_active,
     }
 
@@ -808,6 +830,25 @@ def _customer_for_user(user_id: str, customer_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Customer not found")
     require_project_access(user_id, c["project_id"], tab="reminders")
     return c
+
+
+@router.get("/reminders/settings")
+def get_settings(project_id: str, user=Depends(verify_token)):
+    require_project_access(user.id, project_id, tab="reminders")
+    _settings_cache.pop(project_id, None)
+    return reminder_settings(project_id)
+
+
+@router.put("/reminders/settings")
+def put_settings(body: SettingsIn, user=Depends(verify_token)):
+    require_project_access(user.id, body.project_id, tab="reminders", min_role="admin")
+    supabase.table("projects").update({
+        "reminders_not_now": body.not_now,
+        "reminders_stop": body.stop,
+        "reminders_sorry_message": (body.sorry_message or "").strip() or None,
+    }).eq("id", body.project_id).execute()
+    _settings_cache.pop(body.project_id, None)
+    return reminder_settings(body.project_id)
 
 
 @router.get("/reminders/plans")
