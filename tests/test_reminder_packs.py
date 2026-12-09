@@ -91,3 +91,19 @@ class TemplateVariantTests(unittest.TestCase):
             r._send_reminder("renewal", {"id": "c1", "customer_phone": "91", "project_id": "p"}, {},
                              {"phone_number_id": "x", "token": "t"}, ["a", "b", "c", "d"], "text")
         self.assertEqual([b["id"] for b in sent["b"]], ["amc_renew_c1", "rem_later_c1", "rem_stop_c1"])
+
+
+class NotNowTests(unittest.TestCase):
+    offs = [30, 7, 1, -3]
+
+    def test_skips_middle_keeps_last_two(self):
+        # Tapped after the 30-day reminder: the 7-day one is skipped.
+        stage = r.stage_after_not_now(self.offs, 1)
+        self.assertEqual(stage, 2)
+        self.assertEqual(r.stage_due(self.offs, 7, stage), 2)    # 7 days before: nothing
+        self.assertEqual(r.stage_due(self.offs, 1, stage), 3)    # day before: sent
+        self.assertEqual(r.stage_due(self.offs, -3, 3), 4)       # after the end: sent
+
+    def test_never_goes_backwards(self):
+        self.assertEqual(r.stage_after_not_now(self.offs, 3), 3)
+        self.assertEqual(r.stage_after_not_now([1], 0), 0)

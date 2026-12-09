@@ -80,6 +80,15 @@ def stage_due(offsets: list, days_until: int, stage: int) -> int:
     return due if due > stage else stage
 
 
+NOT_NOW_KEEP_LAST = 2
+
+
+def stage_after_not_now(offsets: list, stage: int) -> int:
+    """Skip every renewal reminder except the last NOT_NOW_KEEP_LAST: the
+    customer said no, but still gets a final nudge near (and after) the end."""
+    return max(stage, len(offsets) - NOT_NOW_KEEP_LAST)
+
+
 def next_service_after(done_on: date, interval_days: Optional[int]) -> Optional[date]:
     return done_on + timedelta(days=interval_days) if interval_days else None
 
@@ -503,7 +512,8 @@ def renewal_options(plan: dict) -> list:
 
 
 def _decline(customer: dict, plan: dict, phone: str, phone_number_id: str, token: str) -> None:
-    """"Not now": no more renewal nudges this cycle, a kind reply, and one
+    """"Not now": a kind reply, the reminders in between skipped (the last
+    two - e.g. the day before and after the end - still go out), and one
     follow-up later if the plan has one. Unlike Stop, the customer can still
     hear from the business."""
     from whatsapp import send_whatsapp_message
@@ -512,7 +522,7 @@ def _decline(customer: dict, plan: dict, phone: str, phone_number_id: str, token
     offs = renewal_offsets_for(plan)
     supabase.table("customer_plans").update({
         "declined_at": datetime.utcnow().isoformat(),
-        "renewal_stage": max(customer.get("renewal_stage") or 0, len(offs)),
+        "renewal_stage": stage_after_not_now(offs, customer.get("renewal_stage") or 0),
         "winback_due": due.isoformat() if due else None,
         "winback_sent_at": None,
         "updated_at": datetime.utcnow().isoformat(),
