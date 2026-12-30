@@ -471,10 +471,12 @@ def send_node(node: dict, to: str, phone_number_id: str, token: str, project_id:
             })
 
     elif t == "message_shop":
-        catalog_id = c.get("catalog_id", "")
+        # No catalog scoping: the button opens the whole shop and the customer
+        # filters by category on the page. c["catalog_id"] survives in older
+        # saved flows and is deliberately ignored.
         proj_id = project_id or ""
         from shop_identity import build_shop_url
-        shop_url = build_shop_url(proj_id, to, catalog_id=catalog_id)
+        shop_url = build_shop_url(proj_id, to)
 
         # Shop switched off → the link would 403, so say so instead.
         from shop_store import shop_is_enabled
@@ -495,7 +497,7 @@ def send_node(node: dict, to: str, phone_number_id: str, token: str, project_id:
         if proj_id:
             upsert_session(proj_id, to, {
                 "mode": "shop_browsing",
-                "metadata": {"catalog_id": catalog_id},
+                "metadata": {},
             })
 
 
@@ -945,10 +947,9 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
 
     if session and session.get("mode") == "awaiting_cart_confirm":
         order_id = (session.get("metadata") or {}).get("order_id")
-        catalog_id = (session.get("metadata") or {}).get("catalog_id", "")
         from shop_identity import build_shop_url
         # Pass order_id so the shop page can pre-load existing cart items
-        shop_url = build_shop_url(project_id, phone_number, catalog_id=catalog_id, order_id=order_id)
+        shop_url = build_shop_url(project_id, phone_number, order_id=order_id)
 
         if "continue" in text.lower():
             send_whatsapp_buttons(
@@ -959,7 +960,7 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
             )
             upsert_session(project_id, phone_number, {
                 "mode": "awaiting_special_request",
-                "metadata": {"order_id": order_id, "catalog_id": catalog_id},
+                "metadata": {"order_id": order_id},
             })
         elif "add more" in text.lower():
             send_whatsapp_cta_url(
@@ -977,7 +978,7 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
                 supabase.table("orders").delete().eq("id", order_id).eq("project_id", project_id) \
                     .eq("phone_number", phone_number).eq("status", "pending") \
                     .eq("payment_status", "unpaid").execute()
-            shop_url_fresh = build_shop_url(project_id, phone_number, catalog_id=catalog_id)
+            shop_url_fresh = build_shop_url(project_id, phone_number)
             send_whatsapp_cta_url(
                 phone_number,
                 "Your cart has been cleared. Start fresh! 🛒",
@@ -987,7 +988,7 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
             )
             upsert_session(project_id, phone_number, {
                 "mode": "shop_browsing",
-                "metadata": {"catalog_id": catalog_id},
+                "metadata": {},
             })
         else:
             send_whatsapp_buttons(
@@ -1007,7 +1008,6 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
         from shop_store import store_view
         from phones import pretty
         order_id = (session.get("metadata") or {}).get("order_id")
-        catalog_id = (session.get("metadata") or {}).get("catalog_id", "")
         special_request = None if text.lower().strip() in ("skip", "skip_special_req") else text
 
         if order_id and special_request:
@@ -1057,7 +1057,7 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
         )
         upsert_session(project_id, phone_number, {
             "mode": "awaiting_payment_confirm",
-            "metadata": {"order_id": order_id, "catalog_id": catalog_id},
+            "metadata": {"order_id": order_id},
         })
         return
 
@@ -1067,7 +1067,6 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
         from shop_store import store_view, status_for
         from shop_identity import build_shop_url
         order_id = (session.get("metadata") or {}).get("order_id")
-        catalog_id = (session.get("metadata") or {}).get("catalog_id", "")
 
         if "confirm" in text.lower() or "pay" in text.lower():
             # Re-read: the merchant (or another tap) may have moved it on.
@@ -1092,7 +1091,7 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
                     f"😔 Sorry, {who} is {label[:1].lower() + label[1:]}. "
                     "Your cart is saved — tap below to order when we're open.",
                     "View Menu",
-                    build_shop_url(project_id, phone_number, catalog_id=catalog_id, order_id=order_id),
+                    build_shop_url(project_id, phone_number, order_id=order_id),
                     phone_number_id, token,
                 )
                 return
@@ -1147,7 +1146,7 @@ def handle_text(session: Optional[dict], text: str, project_id: str, chat_id: st
             # Same pre-load pattern "Add More" already uses one stage
             # earlier — an explicit, unambiguous link rather than trying to
             # guess what to modify from free text.
-            shop_url = build_shop_url(project_id, phone_number, catalog_id=catalog_id, order_id=order_id)
+            shop_url = build_shop_url(project_id, phone_number, order_id=order_id)
             send_whatsapp_cta_url(
                 phone_number,
                 "Sure! Tap below to change your order 🛍️",

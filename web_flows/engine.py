@@ -588,9 +588,9 @@ class Engine:
                 self._say(ctx, body)
             return
         if t == "message_shop":
+            # Whole shop: a catalog no longer scopes the menu. Older saved
+            # flows may still carry c["catalog_id"]; it is ignored.
             url = f"{self.frontend_url}/shop/{sess['project_id']}"
-            if c.get("catalog_id"):
-                url += "?catalog=" + quote(str(c["catalog_id"]), safe="")
             self._link(ctx, body or "Browse our menu", c.get("button_text") or "View Menu", url)
             return
         if t == "message_booking":

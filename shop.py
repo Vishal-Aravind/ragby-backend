@@ -219,23 +219,21 @@ def get_active_catalog_summary(project_id: str) -> list:
     catalog_ids = _active_catalog_ids(project_id)
     if not catalog_ids:
         return []
-    catalogs = supabase.table("catalogs").select("id, name").eq("project_id", project_id).in_("id", catalog_ids).execute()
-    catalog_map = {c["id"]: c["name"] for c in (catalogs.data or [])}
-    if not catalog_map:
-        return []
-
     products = supabase.table("products") \
-        .select("catalog_id, name, description, price") \
+        .select("category, name, description, price") \
         .eq("project_id", project_id) \
         .eq("is_available", True) \
-        .in_("catalog_id", list(catalog_map.keys())) \
+        .in_("catalog_id", catalog_ids) \
         .order("sort_order", desc=False) \
         .execute()
 
+    # Grouped by the product's own category - the same grouping the customer
+    # sees as filter chips on the shop page. It used to be the catalog name,
+    # which the customer never sees any more.
     result = []
     for p in (products.data or []):
         result.append({
-            "catalog": catalog_map.get(p["catalog_id"], "Menu"),
+            "category": p.get("category") or "Menu",
             "name": p["name"],
             "price": p["price"],
             "description": p.get("description") or "",
@@ -539,22 +537,32 @@ def public_catalogs(project_id: str, request: Request):
 def public_products(project_id: str, request: Request, catalog_id: Optional[str] = None):
     _public_shop_guard(project_id, request, "shop-products")
     _assert_shop_enabled(project_id)
-    if catalog_id and not _UUID_RE.match(catalog_id):
-        raise shop_error(400, "invalid_request", "Invalid catalog id")
+    # catalog_id is accepted and IGNORED. A catalog used to scope what a
+    # customer could see, so a shop button linked to one catalog made every
+    # other one unreachable with nothing on screen to explain it. Grouping is
+    # products.category now; the whole shop is always returned. Links already
+    # sitting in customers' WhatsApp chats still carry ?catalog=, so the
+    # parameter has to keep being accepted.
     # Only ACTIVE catalogs: products of a switched-off catalog used to stay
     # publicly listed.
     catalog_ids = _active_catalog_ids(project_id)
-    if catalog_id:
-        catalog_ids = [c for c in catalog_ids if c == catalog_id]
     if not catalog_ids:
         return []
     # select("*") shipped every column to anonymous callers, including
     # internal fields like shopify_variant_id.
-    res = supabase.table("products").select(
-        "id,catalog_id,name,description,price,image_url,category,gst_percent,sort_order"
-    ).eq("project_id", project_id).eq("is_available", True).in_("catalog_id", catalog_ids) \
-        .order("sort_order", desc=False).execute()
-    return res.data or []
+    # Paged: an unbounded PostgREST select stops at 1000 rows and says
+    # nothing, which would quietly drop a large shop's products off the menu.
+    rows, page = [], 1000
+    for start in range(0, 100_000, page):
+        res = supabase.table("products").select(
+            "id,catalog_id,name,description,price,image_url,category,gst_percent,sort_order"
+        ).eq("project_id", project_id).eq("is_available", True).in_("catalog_id", catalog_ids) \
+            .order("sort_order", desc=False).range(start, start + page - 1).execute()
+        batch = res.data or []
+        rows.extend(batch)
+        if len(batch) < page:
+            break
+    return rows
 
 @router.get("/public/shop/order/{order_id}")
 def public_get_order(order_id: str, request: Request, phone: str = ""):
@@ -900,7 +908,7 @@ def _send_cart_confirmation(project_id: str, phone: str, order: dict, items_data
         print(f"whatsapp_integrations fetch error: {e}")
         wa_data = None
 
-    metadata = {"order_id": order["id"], "catalog_id": catalog_id}
+    metadata = {"order_id": order["id"]}
 
     if not wa_data:
         supabase.table("whatsapp_sessions").upsert({
@@ -985,9 +993,13 @@ def submit_cart(body: CartSubmit, request: Request):
     fulfilment = body.fulfilment or "pickup"
     if fulfilment not in ("pickup", "delivery"):
         raise shop_error(400, "invalid_request", "Choose pickup or delivery.")
-    catalog_id = body.catalog_id or None     # old links send ?catalog= empty
-    if catalog_id and not _UUID_RE.match(catalog_id):
-        raise shop_error(400, "invalid_request", "Invalid catalog id")
+    # body.catalog_id is accepted and IGNORED, like the ?catalog= the public
+    # products endpoint takes: a catalog no longer scopes the menu. It must be
+    # dropped here and not merely passed along, because _price_items rejects
+    # any item outside the catalog it is given - a customer opening an old
+    # WhatsApp link would otherwise get "not on the menu" for the very
+    # products the page had just shown them.
+    catalog_id = None
 
     # ── Existing order (Add More / Change Order) ──
     existing = None
@@ -1012,12 +1024,6 @@ def submit_cart(body: CartSubmit, request: Request):
             raise shop_error(409, "order_not_editable", "This order is already being processed. Please place a new order.")
 
     store = get_store(project_id, config)
-    if catalog_id:
-        cat = supabase.table("catalogs").select("id").eq("id", catalog_id).eq("project_id", project_id) \
-            .limit(1).execute()
-        if not cat.data:
-            raise shop_error(400, "invalid_request", "This menu isn't available any more. Please refresh.")
-
     # ── Customer details ──
     try:
         # One line: the name is shown inside the owner alert and the cart
@@ -1340,9 +1346,10 @@ def _validate_place_body(project_id: str, body: PlaceOrderBody) -> dict:
         raise _bad_request("Missing or invalid idempotency key. Please refresh and try again.")
     if body.order_id and not _UUID_RE.match(body.order_id):
         raise shop_error(404, "order_not_found", "Order not found")
-    catalog_id = body.catalog_id or None
-    if catalog_id and not _UUID_RE.match(catalog_id):
-        raise _bad_request("Invalid catalog id")
+    # body.catalog_id is accepted and IGNORED - see submit_cart. Forced to
+    # None here too, so the place-order path and this one agree: _price_items
+    # would otherwise refuse items the customer could see on the page.
+    catalog_id = None
 
     name = _one_line_field(body.customer_name, 80, "name", min_len=1, required=True)
     out = {"key": key, "fulfilment": fulfilment, "catalog_id": catalog_id, "name": name,
